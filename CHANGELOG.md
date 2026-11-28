@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0] — 2026-11-28
+
+### Novità
+
+- suggest the rerun of the failed tests only in the advice to the model
+- actionable advice for the model, effort/model advice for the person
+
 ## [0.17.0] — 2026-11-24
 
 ### Novità
