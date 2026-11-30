@@ -82,7 +82,7 @@ export function readTool(payload) {
 // never drives the struggle logic.
 const CHAT_KEYS = ['hook_event_name', 'hookEventName', 'session_id', 'transcript_path', 'tool_name', 'tool_input', 'tool_response', 'tool_use_id']
 // Variable names only: their values are never read or logged.
-export const HOST_ENV = ['ELECTRON_RUN_AS_NODE', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'VSCODE_PID', 'VSCODE_IPC_HOOK', 'TERM_PROGRAM', 'WT_SESSION', 'COPILOT_CLI', 'COPILOT_HOME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN']
+export const HOST_ENV = ['ELECTRON_RUN_AS_NODE', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'VSCODE_PID', 'VSCODE_IPC_HOOK', 'TERM_PROGRAM', 'WT_SESSION', 'COPILOT_CLI', 'COPILOT_HOME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN', 'COPILOT_WORKSPACE_PATH', 'COPILOT_WORKSPACE_NAME']
 
 export function hostEnv(env = process.env) {
   return HOST_ENV.filter(k => env[k] !== undefined && env[k] !== '')
@@ -104,6 +104,10 @@ export function isCloud(env = process.env) {
 
 export function sessionSource(payload, env = process.env) {
   if (isCloud(env)) return 'cloud'
+  // The GitHub Copilot app (desktop) runs the same CLI with TERM_PROGRAM=vscode, so it
+  // would look like a VS Code terminal; only the app sets COPILOT_WORKSPACE_PATH/NAME
+  // (Stefano's capture of 2026-11-30).
+  if (env.COPILOT_WORKSPACE_PATH || env.COPILOT_WORKSPACE_NAME) return 'copilot-app'
   const chatTool = CHAT_TOOL.test(String(pick(payload, 'toolName', 'tool_name') ?? ''))
   const chatPayload = chatTool || CHAT_KEYS.some(k => pick(payload, k) !== undefined)
   const inTerminal = Boolean(env.TERM_PROGRAM || env.WT_SESSION || env.TERM_SESSION_ID)
@@ -121,6 +125,9 @@ export function sessionSource(payload, env = process.env) {
 // Sources that belong to the Chat lane: the local agent Chat and the Copilot harness
 // sessions of the Chat panel.
 export const CHAT_SOURCES = ['vscode-chat', 'copilot@vscode']
+
+// Sources of the App lane: the GitHub Copilot desktop app.
+export const APP_SOURCES = ['copilot-app']
 
 export function readSession(payload, env = process.env) {
   const id = pick(payload, 'session_id', 'sessionId', 'conversation_id', 'conversationId')
@@ -212,7 +219,8 @@ export function touchSession(sessions, session, now = new Date(), limit = 5) {
 // prompt in one never closes the other's turn. The turn log is shared (each entry
 // says which lane wrote it) and the top-level fields mirror the lane that acted
 // last, so older extensions keep working.
-export const LANES = ['chat', 'cli']
+export const LANES = ['chat', 'cli', 'app']
+const LANE_NAME = { chat: 'Chat', cli: 'CLI', app: 'App' }
 const LANE_KEYS = ['turn', 'streak', 'calm', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId']
 
 // A new episode starts after a pause (no hook of this lane for gapMinutes) or, when
@@ -230,6 +238,7 @@ export function newEpisode(view, { last, now = new Date(), gapMinutes = DEFAULT_
 }
 
 export function laneOf(source) {
+  if (APP_SOURCES.includes(source)) return 'app'
   return CHAT_SOURCES.includes(source) ? 'chat' : 'cli'
 }
 
@@ -404,7 +413,7 @@ export function summary(state) {
 
   const q = qualitySummary(state.log)
   const quality = q.score === null ? '' : ` Result quality ${q.score}% (${q.level}, ${q.rated} rated turns).`
-  const lanes = state.lanes ? ' ' + LANES.filter(l => state.lanes[l]).map(l => `${l === 'chat' ? 'Chat' : 'CLI'}: ${state.lanes[l].streak ?? 0} in a row`).join(', ') + '.' : ''
+  const lanes = state.lanes ? ' ' + LANES.filter(l => state.lanes[l]).map(l => `${LANE_NAME[l]}: ${state.lanes[l].streak ?? 0} in a row`).join(', ') + '.' : ''
   return `effort-guard: ${state.log.length} turns, ${struggled.length} struggling${top ? ` (most common: ${top[0]})` : ''}.${quality}${lanes}`
 }
 

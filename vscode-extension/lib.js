@@ -311,10 +311,10 @@ function dailyHistory(log, days = 14, now = Date.now()) {
 
 // The log split by where the turn ran, so the model for Chat and the one for the CLI
 // can be chosen on their own numbers. Turns logged before 0.12.0 carry no kind.
-const CHANNEL_LABEL = { chat: 'Chat', cli: 'CLI', unknown: 'Before the split' }
+const CHANNEL_LABEL = { chat: 'Chat', cli: 'CLI', app: 'App', unknown: 'Before the split' }
 
 function byChannel(log) {
-  const groups = { chat: [], cli: [], unknown: [] }
+  const groups = { chat: [], cli: [], app: [], unknown: [] }
   for (const e of log ?? []) (groups[e?.kind] ?? groups.unknown).push(e)
   return Object.entries(groups).map(([kind, entries]) => {
     const struggling = entries.filter(e => e?.struggled).length
@@ -360,7 +360,7 @@ function toCsv(projects) {
 // 'cli' / 'cli@vscode' -> CLI, 'cloud' -> Cloud.
 function sessionKind(source) {
   const s = String(source ?? '')
-  return s.startsWith('cli') ? 'CLI' : s === 'vscode-chat' || s === 'copilot@vscode' ? 'Chat' : s === 'cloud' ? 'Cloud' : null
+  return s.startsWith('cli') ? 'CLI' : s === 'vscode-chat' || s === 'copilot@vscode' ? 'Chat' : s === 'copilot-app' ? 'App' : s === 'cloud' ? 'Cloud' : null
 }
 
 const LEVEL_LABEL = { idle: 'No data yet', ok: 'All good', calm: 'Very smooth', watch: 'Some struggle', warn: 'Struggling' }
@@ -388,12 +388,12 @@ function textBar(streak, threshold) {
 // Chat (VS Code agent) and CLI keep separate lanes in the same state file: each has
 // its own open turn, streak and clean run. The main view follows the lane that needs
 // attention most (then the most recent one); both are listed side by side.
-const LANE_LABEL = { chat: 'Chat', cli: 'CLI' }
+const LANE_LABEL = { chat: 'Chat', cli: 'CLI', app: 'App' }
 const LEVEL_RANK = { warn: 3, watch: 2, calm: 1, ok: 1, idle: 0 }
 
 function laneList(state, fallbackThreshold = 3) {
   if (!state?.lanes || typeof state.lanes !== 'object') return []
-  return ['chat', 'cli']
+  return ['chat', 'cli', 'app']
     .filter(k => state.lanes[k] && typeof state.lanes[k] === 'object')
     .map(k => {
       const lane = state.lanes[k]
@@ -564,7 +564,7 @@ function channelsHtml(channels) {
   // sessions opened in the VS Code Chat panel (they run the same CLI, hooks included).
   // So an empty Chat lane is not an error: it is said calmly, and only the local agent
   // Chat (which loads hooks from chat.hookFilesLocations) would fill it.
-  const warn = !chat && cli ? `<div class="muted">No Chat turn in this folder yet: all turns came from the Copilot CLI. Copilot sessions of the VS Code Chat panel count as Chat once the hooks are updated.<button data-msg="install">Update hooks</button></div>` : ''
+  const warn = !chat && cli && !list.some(c => c.kind === 'app') ? `<div class="muted">No Chat turn in this folder yet: all turns came from the Copilot CLI. Copilot sessions of the VS Code Chat panel count as Chat once the hooks are updated.<button data-msg="install">Update hooks</button></div>` : ''
   return `<h4>By channel</h4>
 <table class="channels"><tr><th></th><th>turns</th><th>struggling</th><th>quality</th><th>main causes</th></tr>${rows}</table>
 ${charts}${warn}`
@@ -583,7 +583,7 @@ function renderHtml(view, now = Date.now()) {
     .map((x, i) => `<li>${i === 0 ? '<b>' : ''}${esc(x.kind ?? x.source)} / ${esc(x.id)}${i === 0 ? '</b> (latest)' : ''} <span class="muted">${esc(ageText(x.last, now))}</span></li>`)
     .join('')
   const lanes = (view.lanes ?? []).length
-    ? `<h4>${view.lanes.length > 1 ? 'Chat and CLI' : 'Lanes'}</h4><div class="lanes">${view.lanes
+    ? `<h4>${view.lanes.length > 1 ? view.lanes.map(l => l.label).join(', ').replace(/, ([^,]*)$/, ' and $1') : 'Lanes'}</h4><div class="lanes">${view.lanes
         .map(l => `<div class="lane" style="--l:${LEVEL_HEX[l.level]}"><b>${esc(l.label)}</b> <span class="muted">${esc(LEVEL_LABEL[l.level])}</span><div class="mini">${Array.from({ length: view.segments }, (_, i) => `<span class="${i < Math.min(l.streak, view.segments) ? 'on' : ''}"></span>`).join('')}</div><span class="muted">${l.streak}/${view.threshold} in a row${l.struggling ? ' \u00b7 turn struggling' : ''}<br>last hook ${esc(ageText(l.last, now))}</span></div>`)
         .join('')}</div>`
     : ''
@@ -640,7 +640,7 @@ ${qualityHtml(view)}
 <div class="timeline">${dots}</div>
 ${view.hint ? `<div class="hint">${esc(view.hint)}</div>` : ''}
 ${channelsHtml(view.channels)}
-${sessions ? `<h4>Sessions in this folder</h4><ul>${sessions}</ul><div class="muted">Chat and CLI have separate streaks in each folder; CLI sessions share theirs.</div>` : ''}
+${sessions ? `<h4>Sessions in this folder</h4><ul>${sessions}</ul><div class="muted">Chat, CLI and App have separate streaks in each folder; sessions of the same kind share theirs.</div>` : ''}
 ${view.history?.some(d => d.turns) ? `<h4>Last ${view.history.length} days</h4>${historySvg(view.history)}<div class="muted">${esc(view.history[0].day)} \u2192 ${esc(view.history.at(-1).day)} \u00b7 red: struggling turns</div>` : ''}
 ${view.reasons?.length ? `<h4>Why it struggled</h4><ul>${view.reasons.map(r => `<li>${esc(r.reason)}: ${r.count}</li>`).join('')}</ul>` : ''}
 ${view.hooks && !view.hooks.installed ? `<div class="hint">The Copilot hooks are not installed, so there is nothing to show yet.<button data-msg="install">Install hooks</button></div>` : ''}
@@ -663,7 +663,7 @@ function shouldNotify(prev, cur, fallbackThreshold = 3) {
   if (!cur) return null
   const threshold = cur.threshold || fallbackThreshold
   const calmThreshold = cur.calmThreshold || 8
-  const lanes = cur.lanes && typeof cur.lanes === 'object' ? ['chat', 'cli'].filter(k => cur.lanes[k] && typeof cur.lanes[k] === 'object') : []
+  const lanes = cur.lanes && typeof cur.lanes === 'object' ? ['chat', 'cli', 'app'].filter(k => cur.lanes[k] && typeof cur.lanes[k] === 'object') : []
   // A lane seen for the first time is compared with the state before lanes existed.
   const pairs = lanes.length ? lanes.map(k => [prev?.lanes?.[k] ?? (prev?.lanes ? null : prev), cur.lanes[k]]) : [[prev, cur]]
   const crossed = (key, limit) => pairs.some(([p, c]) => (c[key] || 0) >= limit && (p?.[key] || 0) < limit)

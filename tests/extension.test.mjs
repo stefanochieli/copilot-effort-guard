@@ -272,6 +272,24 @@ test('Chat and CLI lanes are shown side by side; the main view follows the lane 
   assert.match(html, /last hook 1 min ago/)
 })
 
+test('the GitHub Copilot app has its own App lane, session kind and channel row', () => {
+  const state = {
+    threshold: 3, calmThreshold: 8, streak: 0, calm: 1, turn: { struggled: false }, lane: 'app',
+    log: [{ ts: '2026-11-30T10:00:00.000Z', struggled: true, reason: 'tool_error', kind: 'app' }, { ts: '2026-11-30T10:01:00.000Z', struggled: false, kind: 'cli' }],
+    lanes: {
+      cli: { streak: 0, calm: 1, turn: { struggled: false }, last: '2026-11-30T10:01:00.000Z' },
+      app: { streak: 1, calm: 0, turn: { struggled: true, reason: 'tool_error' }, last: '2026-11-30T10:00:00.000Z' },
+    },
+  }
+  const view = lib.computeView(state)
+  assert.deepEqual(view.lanes.map(l => l.label), ['CLI', 'App'])
+  assert.equal(lib.sessionKind('copilot-app'), 'App')
+  assert.deepEqual(view.channels.filter(c => c.turns).map(c => c.label), ['CLI', 'App'])
+  const html = lib.renderHtml(view, Date.parse('2026-11-30T10:06:00.000Z'))
+  assert.match(html, /CLI and App/)
+  assert.doesNotMatch(html, /No Chat turn in this folder yet/)
+})
+
 test('reset from the extension clears both lanes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'eg-ext-lanes-'))
   writeFileSync(join(dir, 'state.json'), JSON.stringify({ turn: { struggled: true }, streak: 2, log: [], lanes: { chat: { streak: 2, turn: { struggled: true } }, cli: { streak: 1 } } }))
@@ -330,7 +348,7 @@ test('byChannel splits the log into Chat, CLI and turns from before the split', 
   assert.equal(by.cli.rate, 50)
   assert.equal(by.chat.rate, 0)
   assert.equal(by.cli.reasons[0].reason, 'exit_code')
-  assert.equal(lib.computeView({ streak: 0, turn: {}, log }).channels.length, 3)
+  assert.equal(lib.computeView({ streak: 0, turn: {}, log }).channels.length, 4)
 })
 
 test('the panel shows a channel table, and says calmly that all turns are CLI when Chat has none', () => {

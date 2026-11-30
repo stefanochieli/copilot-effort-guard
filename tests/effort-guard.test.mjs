@@ -870,6 +870,16 @@ test('a Copilot session of the VS Code Chat panel goes to the Chat lane, the ter
   assert.equal(laneOf('copilot@vscode'), 'chat')
 })
 
+test('the GitHub Copilot app goes to its own App lane, even with TERM_PROGRAM=vscode', () => {
+  const tool = { sessionId: 's', toolName: 'powershell', toolArgs: { command: 'ls' } }
+  // Shape of Stefano's 2026-11-30 capture from the app.
+  const app = { COPILOT_CLI: '1', TERM_PROGRAM: 'vscode', VSCODE_INJECTION: '1', COPILOT_WORKSPACE_NAME: 'r', COPILOT_WORKSPACE_PATH: 'C:\\r' }
+  assert.equal(sessionSource(tool, app), 'copilot-app')
+  assert.equal(laneOf('copilot-app'), 'app')
+  assert.ok(hostEnv(app).includes('COPILOT_WORKSPACE_PATH'))
+  assert.equal(sessionSource(tool, { ...app, COPILOT_AGENT_PROMPT: 'x' }), 'cloud')
+})
+
 test('rerun: the advice to the model carries the command that reruns only the failed tests', () => {
   const mvn = { toolName: 'powershell', toolArgs: { command: 'mvn -q test' }, toolResult: { textResultForLlm: '[ERROR]   FooTest.bar:42 expected: <1> but was: <2>\n[INFO] BUILD FAILURE' } }
   let state = emptyState()

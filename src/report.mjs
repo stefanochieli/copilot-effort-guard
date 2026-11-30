@@ -113,7 +113,7 @@ export function formatDoctor(info, now = new Date()) {
       ),
     )
     out.push('')
-    out.push('  source: copilot@vscode = Copilot session of the VS Code Chat panel, vscode-chat = local agent chat, cli = Copilot CLI (cli@vscode = in a VS Code terminal), cloud = Copilot cloud agent.')
+    out.push('  source: copilot@vscode = Copilot session of the VS Code Chat panel, vscode-chat = local agent chat, cli = Copilot CLI (cli@vscode = in a VS Code terminal), cloud = Copilot cloud agent, copilot-app = GitHub Copilot desktop app.')
     if (![...groups.values()].some(g => g.source === 'vscode-chat' || g.source === 'copilot@vscode')) {
       out.push('  No VS Code Chat call seen: Chat may not load ~/.copilot/hooks. Install in the project (node scripts/install.mjs <repo-dir>, writes .github/hooks/effort-guard.json) or add the hooks folder to chat.hookFilesLocations, then check Output > "GitHub Copilot Chat Hooks".')
     }
