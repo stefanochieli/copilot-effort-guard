@@ -54,6 +54,7 @@ class EffortCoreTest {
         assertTrue(calm.hint!!.endsWith("(CLI session)"))
         assertEquals("Chat", sessionKind("vscode-chat"))
         assertEquals("Chat", sessionKind("copilot@vscode"))
+        assertEquals("App", sessionKind("copilot-app"))
         assertEquals(Level.IDLE, EffortCore.computeView(null).level)
     }
 
