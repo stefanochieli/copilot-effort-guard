@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.0] — 2026-11-30
+
+### Novità
+
+- GitHub Copilot app sessions get their own App lane (#93)
+
 ## [0.18.0] — 2026-11-28
 
 ### Novità
