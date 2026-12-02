@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.0] — 2026-12-02
+
+### Novità
+
+- Agent lane, queue worktree sessions and long pauses in the panel (#96)
+
 ## [0.19.0] — 2026-11-30
 
 ### Novità

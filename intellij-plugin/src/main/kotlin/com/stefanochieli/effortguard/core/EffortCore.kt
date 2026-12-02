@@ -34,11 +34,12 @@ data class SessionInfo(val source: String?, val id: String?, val last: String?) 
     val kind: String? get() = sessionKind(source)
 }
 
-/** 'vscode-chat' and 'copilot@vscode' (Copilot session of the VS Code Chat panel) -> Chat, 'cli' and 'cli@vscode' -> CLI, 'copilot-app' (GitHub Copilot desktop app) -> App. */
+/** 'copilot@vscode' (Copilot session of the VS Code Chat panel, agent window) -> Agent, 'vscode-chat' (classic Chat) -> Chat, 'cli' and 'cli@vscode' -> CLI, 'copilot-app' (GitHub Copilot desktop app) -> App. */
 fun sessionKind(source: String?): String? = when {
     source == null -> null
     source.startsWith("cli") -> "CLI"
-    source == "vscode-chat" || source == "copilot@vscode" -> "Chat"
+    source == "copilot@vscode" -> "Agent"
+    source == "vscode-chat" -> "Chat"
     source == "copilot-app" -> "App"
     else -> null
 }
@@ -138,7 +139,7 @@ object EffortCore {
         }
         val log = entries.map { it.struggled }
         val lanesRaw = raw["lanes"] as? Map<*, *>
-        val lanes = listOf("chat" to "Chat", "cli" to "CLI", "app" to "App").mapNotNull { (k, label) ->
+        val lanes = listOf("agent" to "Agent", "chat" to "Chat", "cli" to "CLI", "app" to "App").mapNotNull { (k, label) ->
             val l = lanesRaw?.get(k) as? Map<*, *> ?: return@mapNotNull null
             val t = l["turn"] as? Map<*, *>
             LaneInfo(k, label, num(l["streak"]) ?: 0, num(l["calm"]) ?: 0, t?.get("struggled") == true, t?.get("reason") as? String, l["last"] as? String)
