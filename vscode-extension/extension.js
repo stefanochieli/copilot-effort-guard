@@ -10,6 +10,9 @@ const BUNDLED = path.join(__dirname, 'hooks')
 let extensionContext = null
 let hooks = null
 let hooksCheckedAt = 0
+let queues = null
+let queuesCheckedAt = 0
+let queuesFor = null
 
 let item
 let timer
@@ -27,10 +30,18 @@ function settings() {
 function refresh() {
   const { home, threshold, notify } = settings()
   const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)
-  const found = lib.findState(lib.readProjects(home, folders), folders)
+  const projects = lib.readProjects(home, folders)
+  const found = lib.findState(projects, folders)
   const state = found?.state ?? null
   currentDir = found?.dir ?? null
   const view = lib.computeView(state, threshold)
+  // The queue worktrees next to the open folders: looked up once a minute, like the hooks.
+  if (!queues || Date.now() - queuesCheckedAt > 60000 || queuesFor !== folders.join('|')) {
+    queues = folders.flatMap(f => lib.queueWorktrees(f))
+    queuesCheckedAt = Date.now()
+    queuesFor = folders.join('|')
+  }
+  view.queue = lib.queueSessions(projects, queues)
   // Checking the installed hooks reads files: once a minute is enough.
   if (!hooks || Date.now() - hooksCheckedAt > 60000) {
     hooks = lib.hooksStatus(home, path.join(BUNDLED, 'src'), folders)

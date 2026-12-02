@@ -188,9 +188,11 @@ test('thresholds file: validated, merged with other keys', () => {
 
 test('CSV export: one row per turn, quoted when needed, no commands', () => {
   const csv = lib.toCsv([{ dir: 'd', state: { cwd: 'C:\\a,b', log: [{ ts: 't1', struggled: true, reason: 'tool_error', streak: 1 }] } }])
-  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,\n')
-  const tagged = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't2', struggled: false, reason: null, streak: 0, tests: 'green', kind: 'cli', session: 'ab12', agent: 'reviewer', episode: 'gap', cleared: 'tool_error' }] } }])
-  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error')
+  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared,pause_min\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,,\n')
+  const tagged = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't2', struggled: false, reason: null, streak: 0, tests: 'green', kind: 'cli', session: 'ab12', agent: 'reviewer', episode: 'gap', cleared: 'tool_error', pause: 149 }] } }])
+  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error,149')
+  const agent = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't3', struggled: false, streak: 0, kind: 'agent' }] } }])
+  assert.equal(agent.split('\n')[1].split(',')[10], 'Agent')
   // The first ten columns keep their position: old exports and new ones line up.
   assert.deepEqual(tagged.split('\n')[0].split(',').slice(0, 10), ['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality'])
 })
@@ -342,22 +344,82 @@ test('byChannel splits the log into Chat, CLI and turns from before the split', 
     { ts: '2026-11-16T10:00:00Z', struggled: false, kind: 'cli', tests: 'green' },
     { ts: '2026-11-16T10:05:00Z', struggled: true, reason: 'exit_code', kind: 'cli' },
     { ts: '2026-11-16T10:10:00Z', struggled: false, kind: 'chat' },
+    { ts: '2026-11-16T10:15:00Z', struggled: true, reason: 'exit_code', kind: 'agent' },
   ]
   const by = Object.fromEntries(lib.byChannel(log).map(c => [c.kind, c]))
-  assert.deepEqual([by.chat.turns, by.cli.turns, by.unknown.turns], [1, 2, 1])
+  assert.deepEqual([by.agent.turns, by.chat.turns, by.cli.turns, by.unknown.turns], [1, 1, 2, 1])
+  assert.equal(by.agent.label, 'Agent')
   assert.equal(by.cli.rate, 50)
   assert.equal(by.chat.rate, 0)
   assert.equal(by.cli.reasons[0].reason, 'exit_code')
-  assert.equal(lib.computeView({ streak: 0, turn: {}, log }).channels.length, 4)
+  assert.equal(lib.computeView({ streak: 0, turn: {}, log }).channels.length, 5)
 })
 
 test('the panel shows a channel table, and says calmly that all turns are CLI when Chat has none', () => {
   const only = lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: [{ ts: '2026-11-16T10:00:00Z', struggled: false, kind: 'cli' }] }))
   assert.match(only, /By channel/)
-  assert.match(only, /No Chat turn in this folder yet/)
+  assert.match(only, /No Agent or Chat turn in this folder yet/)
   assert.doesNotMatch(only, /<th>Chat<\/th>/)
   const both = lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: [{ ts: '2026-11-16T10:00:00Z', struggled: false, kind: 'cli' }, { ts: '2026-11-16T10:01:00Z', struggled: true, kind: 'chat', reason: 'tool_error' }] }))
-  assert.doesNotMatch(both, /No Chat turn in this folder yet/)
+  assert.doesNotMatch(both, /No Agent or Chat turn in this folder yet/)
+  const agent = lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: [{ ts: '2026-11-16T10:00:00Z', struggled: false, kind: 'cli' }, { ts: '2026-11-16T10:01:00Z', struggled: false, kind: 'agent' }] }))
+  assert.doesNotMatch(agent, /No Agent or Chat turn/)
+  assert.match(agent, /<th>Agent<\/th>/)
+})
+
+test('the agent window (copilot@vscode) is the Agent lane, the classic Chat stays Chat', () => {
+  assert.equal(lib.sessionKind('copilot@vscode'), 'Agent')
+  assert.equal(lib.sessionKind('vscode-chat'), 'Chat')
+  const state = { streak: 0, turn: {}, log: [], lanes: { agent: { streak: 2, turn: {}, last: '2026-12-02T10:00:00Z' }, cli: { streak: 0, turn: {}, last: '2026-12-02T09:00:00Z' } } }
+  const view = lib.computeView(state)
+  assert.deepEqual(view.lanes.map(l => l.label), ['Agent', 'CLI'])
+  assert.match(lib.renderHtml(view), /<h4>Agent and CLI<\/h4>/)
+})
+
+test('a long pause inside a turn is marked in the timeline, not hidden', () => {
+  assert.equal(lib.minutesText(149), '2h29m')
+  assert.equal(lib.minutesText(45), '45 min')
+  const log = [{ ts: 't1', struggled: false }, { ts: 't2', struggled: false, pause: 149 }]
+  const view = lib.computeView({ streak: 0, turn: {}, log })
+  assert.deepEqual(view.pauses, [0, 149])
+  const html = lib.renderHtml(view)
+  assert.match(html, /class="dot good pause" title="Pause or PC asleep: 2h29m/)
+  assert.match(html, /pause or PC asleep inside the turn \(2h29m\)\. Not counted as work/)
+  assert.doesNotMatch(lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: [log[0]] })), /Dashed outline/)
+})
+
+test('queue worktrees: a `<folder>-agent` sibling or an agent/queue-* worktree shows its sessions in the panel', () => {
+  const base = mkdtempSync(join(tmpdir(), 'eg-q-'))
+  const main = join(base, 'register-temporary-layer')
+  const sibling = join(base, 'register-temporary-layer-agent')
+  const other = join(base, 'elsewhere', 'q2')
+  const plain = join(base, 'feature-wt')
+  for (const d of [main, sibling, other, plain]) mkdirSync(d, { recursive: true })
+  // Two linked worktrees in .git/worktrees: one on an agent/queue branch, one not.
+  for (const [name, dir, head] of [['q2', other, 'ref: refs/heads/agent/queue-7'], ['feature', plain, 'ref: refs/heads/feature/x']]) {
+    const meta = join(main, '.git', 'worktrees', name)
+    mkdirSync(meta, { recursive: true })
+    writeFileSync(join(meta, 'gitdir'), join(dir, '.git') + '\n')
+    writeFileSync(join(meta, 'HEAD'), head + '\n')
+  }
+  const wts = lib.queueWorktrees(main)
+  assert.deepEqual(wts.map(w => w.name).sort(), ['q2', 'register-temporary-layer-agent'])
+  assert.equal(wts.find(w => w.name === 'q2').branch, 'agent/queue-7')
+  const projects = [
+    { dir: 'a', state: { cwd: main, sessions: [{ source: 'cli@vscode', id: 'main1', last: '2026-12-02T10:00:00Z' }] } },
+    { dir: 'b', state: { cwd: sibling, sessions: [{ source: 'copilot@vscode', id: 'q1', last: '2026-12-02T11:00:00Z' }] } },
+    { dir: 'c', state: { cwd: join(other, 'sub'), sessions: [{ source: 'cli', id: 'q2s', last: '2026-12-02T09:00:00Z' }] } },
+    { dir: 'd', state: { cwd: plain, sessions: [{ source: 'cli', id: 'nope', last: '2026-12-02T12:00:00Z' }] } },
+  ]
+  const queue = lib.queueSessions(projects, wts)
+  assert.deepEqual(queue.map(x => [x.id, x.kind, x.name]), [['q1', 'Agent', 'register-temporary-layer-agent'], ['q2s', 'CLI', 'q2']])
+  const view = lib.computeView(projects[0].state)
+  view.queue = queue
+  const html = lib.renderHtml(view, Date.parse('2026-12-02T12:00:00Z'))
+  assert.match(html, /Sessions in this folder and its queue/)
+  assert.match(html, /Agent \/ q1 <span class="tag" title="[^"]*">queue \u00b7 register-temporary-layer-agent<\/span>/)
+  assert.match(html, /Queue sessions run in their own worktree/)
+  assert.deepEqual(lib.queueWorktrees(join(base, 'missing')), [])
 })
 
 test('payload capture: the flag file switches the hooks, the summary command runs the hook script', async () => {

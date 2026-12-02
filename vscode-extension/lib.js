@@ -311,10 +311,10 @@ function dailyHistory(log, days = 14, now = Date.now()) {
 
 // The log split by where the turn ran, so the model for Chat and the one for the CLI
 // can be chosen on their own numbers. Turns logged before 0.12.0 carry no kind.
-const CHANNEL_LABEL = { chat: 'Chat', cli: 'CLI', app: 'App', unknown: 'Before the split' }
+const CHANNEL_LABEL = { agent: 'Agent', chat: 'Chat', cli: 'CLI', app: 'App', unknown: 'Before the split' }
 
 function byChannel(log) {
-  const groups = { chat: [], cli: [], app: [], unknown: [] }
+  const groups = { agent: [], chat: [], cli: [], app: [], unknown: [] }
   for (const e of log ?? []) (groups[e?.kind] ?? groups.unknown).push(e)
   return Object.entries(groups).map(([kind, entries]) => {
     const struggling = entries.filter(e => e?.struggled).length
@@ -346,21 +346,22 @@ function csvCell(v) {
 // One row per logged turn of every project: no commands, no tool output.
 function toCsv(projects) {
   // New columns go at the end: older rows simply leave them empty.
-  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared']]
+  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared', 'pause_min']]
   for (const p of projects) {
     for (const e of p.state.log ?? []) {
       const q = qualityOf(e)
-      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? ''])
+      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? '', e.pause ?? ''])
     }
   }
   return rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n'
 }
 
-// 'vscode-chat' / 'copilot@vscode' (Copilot session of the Chat panel) -> Chat,
+// 'copilot@vscode' (Copilot session of the Chat panel, agent window) -> Agent,
+// 'vscode-chat' (classic local agent Chat) -> Chat, 'copilot-app' -> App,
 // 'cli' / 'cli@vscode' -> CLI, 'cloud' -> Cloud.
 function sessionKind(source) {
   const s = String(source ?? '')
-  return s.startsWith('cli') ? 'CLI' : s === 'vscode-chat' || s === 'copilot@vscode' ? 'Chat' : s === 'copilot-app' ? 'App' : s === 'cloud' ? 'Cloud' : null
+  return s.startsWith('cli') ? 'CLI' : s === 'copilot@vscode' ? 'Agent' : s === 'vscode-chat' ? 'Chat' : s === 'copilot-app' ? 'App' : s === 'cloud' ? 'Cloud' : null
 }
 
 const LEVEL_LABEL = { idle: 'No data yet', ok: 'All good', calm: 'Very smooth', watch: 'Some struggle', warn: 'Struggling' }
@@ -388,12 +389,13 @@ function textBar(streak, threshold) {
 // Chat (VS Code agent) and CLI keep separate lanes in the same state file: each has
 // its own open turn, streak and clean run. The main view follows the lane that needs
 // attention most (then the most recent one); both are listed side by side.
-const LANE_LABEL = { chat: 'Chat', cli: 'CLI', app: 'App' }
+const LANE_LABEL = { agent: 'Agent', chat: 'Chat', cli: 'CLI', app: 'App' }
+const LANE_KEYS = ['agent', 'chat', 'cli', 'app']
 const LEVEL_RANK = { warn: 3, watch: 2, calm: 1, ok: 1, idle: 0 }
 
 function laneList(state, fallbackThreshold = 3) {
   if (!state?.lanes || typeof state.lanes !== 'object') return []
-  return ['chat', 'cli', 'app']
+  return LANE_KEYS
     .filter(k => state.lanes[k] && typeof state.lanes[k] === 'object')
     .map(k => {
       const lane = state.lanes[k]
@@ -455,6 +457,8 @@ function computeView(stateIn, fallbackThreshold = 3) {
     calm,
     calmThreshold,
     timeline: log.slice(-24).map(e => Boolean(e.struggled)),
+    // Minutes of the longest pause inside each of those turns (0: none).
+    pauses: log.slice(-24).map(e => (Number.isFinite(e.pause) && e.pause > 0 ? e.pause : 0)),
     hint,
     session: state.session ?? null,
     kind,
@@ -497,6 +501,72 @@ function ageText(iso, now = Date.now()) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`
   return `${Math.floor(s / 86400)} d ago`
+}
+
+// 149 -> '2h29m', 45 -> '45 min'.
+function minutesText(min) {
+  const m = Math.round(Number(min) || 0)
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+}
+
+// --- Queue worktrees -------------------------------------------------------------------
+
+// A queue of agents works in its own git worktree, next to the project: a folder named
+// `<project>-agent` or a worktree on an `agent/queue-*` branch. Its hooks write their own
+// state (one per folder), so its sessions would never show in the project's panel.
+const QUEUE_BRANCH = /^agent\/queue/
+const QUEUE_SUFFIX = '-agent'
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').trim()
+  } catch {
+    return null
+  }
+}
+
+// Queue worktrees of one workspace folder: the linked worktrees listed in its
+// .git/worktrees that look like a queue, plus a sibling `<folder>-agent` folder.
+function queueWorktrees(folder) {
+  const out = new Map()
+  const add = (dir, branch) => {
+    const key = norm(dir)
+    if (key && key !== norm(folder) && !out.has(key)) out.set(key, { folder: dir, name: path.basename(dir), branch: branch ?? null })
+  }
+  const gitDir = path.join(folder, '.git')
+  let entries = []
+  try {
+    if (fs.statSync(gitDir).isDirectory()) entries = fs.readdirSync(path.join(gitDir, 'worktrees'))
+  } catch {}
+  for (const name of entries) {
+    const meta = path.join(gitDir, 'worktrees', name)
+    const pointer = readText(path.join(meta, 'gitdir')) // <worktree>/.git
+    if (!pointer) continue
+    const dir = path.dirname(path.resolve(meta, pointer))
+    const head = readText(path.join(meta, 'HEAD')) ?? ''
+    const branch = head.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : null
+    if ((branch && QUEUE_BRANCH.test(branch)) || path.basename(dir).endsWith(QUEUE_SUFFIX)) add(dir, branch)
+  }
+  const sibling = String(folder).replace(/[\\/]+$/, '') + QUEUE_SUFFIX
+  try {
+    if (fs.statSync(sibling).isDirectory()) add(sibling, null)
+  } catch {}
+  return [...out.values()]
+}
+
+// Sessions of the queue worktrees, most recent first, each with the worktree it ran in.
+function queueSessions(projects, worktrees, limit = 5) {
+  const out = []
+  for (const wt of worktrees ?? []) {
+    for (const p of projects ?? []) {
+      if (!p.state?.cwd || !isInside(p.state.cwd, wt.folder)) continue
+      for (const x of p.state.sessions ?? []) {
+        if (x && x.id) out.push({ kind: sessionKind(x.source), source: x.source, id: x.id, last: x.last ?? null, name: wt.name, folder: wt.folder, branch: wt.branch })
+      }
+    }
+  }
+  out.sort((a, b) => String(b.last ?? '').localeCompare(String(a.last ?? '')))
+  return out.slice(0, limit)
 }
 
 // Bar chart (inline SVG) of the turns per day: struggling turns in red on top of the clean ones.
@@ -564,7 +634,7 @@ function channelsHtml(channels) {
   // sessions opened in the VS Code Chat panel (they run the same CLI, hooks included).
   // So an empty Chat lane is not an error: it is said calmly, and only the local agent
   // Chat (which loads hooks from chat.hookFilesLocations) would fill it.
-  const warn = !chat && cli && !list.some(c => c.kind === 'app') ? `<div class="muted">No Chat turn in this folder yet: all turns came from the Copilot CLI. Copilot sessions of the VS Code Chat panel count as Chat once the hooks are updated.<button data-msg="install">Update hooks</button></div>` : ''
+  const warn = !chat && cli && !list.some(c => c.kind === 'app' || c.kind === 'agent') ? `<div class="muted">No Agent or Chat turn in this folder yet: all turns came from the Copilot CLI. Copilot sessions of the VS Code Chat panel (agent window) count as Agent once the hooks are updated.<button data-msg="install">Update hooks</button></div>` : ''
   return `<h4>By channel</h4>
 <table class="channels"><tr><th></th><th>turns</th><th>struggling</th><th>quality</th><th>main causes</th></tr>${rows}</table>
 ${charts}${warn}`
@@ -574,14 +644,20 @@ ${charts}${warn}`
 function renderHtml(view, now = Date.now()) {
   const color = LEVEL_HEX[view.level]
   const segs = Array.from({ length: view.segments }, (_, i) => `<span class="seg${i < view.filled ? ' on' : ''}"></span>`).join('')
+  const pauses = view.pauses ?? []
   const dots = view.timeline.length
-    ? view.timeline.map(st => `<span class="dot ${st ? 'bad' : 'good'}"></span>`).join('')
+    ? view.timeline.map((st, i) => (pauses[i] ? `<span class="dot ${st ? 'bad' : 'good'} pause" title="Pause or PC asleep: ${esc(minutesText(pauses[i]))} without activity inside this turn"></span>` : `<span class="dot ${st ? 'bad' : 'good'}"></span>`)).join('')
     : '<span class="muted">no turns yet</span>'
+  const paused = pauses.filter(Boolean)
+  const pauseNote = paused.length ? `<div class="muted">Dashed outline: pause or PC asleep inside the turn (${paused.length === 1 ? esc(minutesText(paused[0])) : `${paused.length} turns, longest ${esc(minutesText(Math.max(...paused)))}`}). Not counted as work.</div>` : ''
   const session = view.session ? `${esc(view.session.source)} / ${esc(view.session.id)}` : '-'
   const badge = view.action ? `<span class="badge">${esc(ACTION_BADGE[view.action] + (view.kind ? ' \u00b7 ' + view.kind : ''))}</span>` : ''
   const sessions = (view.sessions ?? [])
     .map((x, i) => `<li>${i === 0 ? '<b>' : ''}${esc(x.kind ?? x.source)} / ${esc(x.id)}${i === 0 ? '</b> (latest)' : ''} <span class="muted">${esc(ageText(x.last, now))}</span></li>`)
+    .concat((view.queue ?? []).map(x => `<li>${esc(x.kind ?? x.source)} / ${esc(x.id)} <span class="tag" title="${esc(x.folder)}">queue \u00b7 ${esc(x.name)}</span> <span class="muted">${esc(ageText(x.last, now))}</span></li>`))
     .join('')
+  const kinds = [...new Set([...(view.sessions ?? []), ...(view.queue ?? [])].map(x => x.kind).filter(Boolean))]
+  const sessionsNote = `${kinds.length > 1 ? `${kinds.join(', ').replace(/, ([^,]*)$/, ' and $1')} have separate streaks in each folder; sessions of the same kind share theirs.` : 'Sessions of the same kind share one streak in each folder.'}${view.queue?.length ? ' Queue sessions run in their own worktree and keep their own streaks.' : ''}`
   const lanes = (view.lanes ?? []).length
     ? `<h4>${view.lanes.length > 1 ? view.lanes.map(l => l.label).join(', ').replace(/, ([^,]*)$/, ' and $1') : 'Lanes'}</h4><div class="lanes">${view.lanes
         .map(l => `<div class="lane" style="--l:${LEVEL_HEX[l.level]}"><b>${esc(l.label)}</b> <span class="muted">${esc(LEVEL_LABEL[l.level])}</span><div class="mini">${Array.from({ length: view.segments }, (_, i) => `<span class="${i < Math.min(l.streak, view.segments) ? 'on' : ''}"></span>`).join('')}</div><span class="muted">${l.streak}/${view.threshold} in a row${l.struggling ? ' \u00b7 turn struggling' : ''}<br>last hook ${esc(ageText(l.last, now))}</span></div>`)
@@ -607,6 +683,8 @@ function renderHtml(view, now = Date.now()) {
   .dot { width: 10px; height: 10px; border-radius: 2px; }
   .dot.good { background: ${LEVEL_HEX.ok}; }
   .dot.bad { background: ${LEVEL_HEX.warn}; }
+  .dot.pause { outline: 1px dashed var(--vscode-foreground); outline-offset: 1px; opacity: .55; }
+  .tag { font-size: .8em; padding: 0 5px; border-radius: 8px; border: 1px solid var(--vscode-widget-border, #8886); }
   .hint { margin-top: 12px; padding: 8px; border-left: 3px solid var(--c); background: var(--vscode-textBlockQuote-background, #8881); }
   .muted { opacity: .65; font-size: .9em; }
   button { margin-top: 12px; width: 100%; padding: 6px; border: 0; border-radius: 3px; cursor: pointer; color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
@@ -638,9 +716,10 @@ ${lanes}
 ${qualityHtml(view)}
 <h4>Last turns</h4>
 <div class="timeline">${dots}</div>
+${pauseNote}
 ${view.hint ? `<div class="hint">${esc(view.hint)}</div>` : ''}
 ${channelsHtml(view.channels)}
-${sessions ? `<h4>Sessions in this folder</h4><ul>${sessions}</ul><div class="muted">Chat, CLI and App have separate streaks in each folder; sessions of the same kind share theirs.</div>` : ''}
+${sessions ? `<h4>Sessions in this folder${view.queue?.length ? ' and its queue' : ''}</h4><ul>${sessions}</ul><div class="muted">${esc(sessionsNote)}</div>` : ''}
 ${view.history?.some(d => d.turns) ? `<h4>Last ${view.history.length} days</h4>${historySvg(view.history)}<div class="muted">${esc(view.history[0].day)} \u2192 ${esc(view.history.at(-1).day)} \u00b7 red: struggling turns</div>` : ''}
 ${view.reasons?.length ? `<h4>Why it struggled</h4><ul>${view.reasons.map(r => `<li>${esc(r.reason)}: ${r.count}</li>`).join('')}</ul>` : ''}
 ${view.hooks && !view.hooks.installed ? `<div class="hint">The Copilot hooks are not installed, so there is nothing to show yet.<button data-msg="install">Install hooks</button></div>` : ''}
@@ -663,7 +742,7 @@ function shouldNotify(prev, cur, fallbackThreshold = 3) {
   if (!cur) return null
   const threshold = cur.threshold || fallbackThreshold
   const calmThreshold = cur.calmThreshold || 8
-  const lanes = cur.lanes && typeof cur.lanes === 'object' ? ['chat', 'cli', 'app'].filter(k => cur.lanes[k] && typeof cur.lanes[k] === 'object') : []
+  const lanes = cur.lanes && typeof cur.lanes === 'object' ? LANE_KEYS.filter(k => cur.lanes[k] && typeof cur.lanes[k] === 'object') : []
   // A lane seen for the first time is compared with the state before lanes existed.
   const pairs = lanes.length ? lanes.map(k => [prev?.lanes?.[k] ?? (prev?.lanes ? null : prev), cur.lanes[k]]) : [[prev, cur]]
   const crossed = (key, limit) => pairs.some(([p, c]) => (c[key] || 0) >= limit && (p?.[key] || 0) < limit)
@@ -694,4 +773,4 @@ function withHookLocation(current, dir) {
   return { ...base, [key ?? dir]: true }
 }
 
-module.exports = { withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
+module.exports = { minutesText, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }

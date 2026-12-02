@@ -364,7 +364,7 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
             "${it.label}: ${it.streak}/${view.threshold} in a row${if (it.struggling) ", turn struggling" else ""}, last hook ${EffortCore.ageText(it.last)}"
         }
         sessionsArea.text = (lanes + listOf("").filter { lanes.isNotEmpty() } + sessions).ifEmpty { listOf("-") }.joinToString("\n") +
-            if (sessions.isEmpty()) "" else "\nChat, CLI and App have separate streaks in each folder; sessions of the same kind share theirs."
+            if (sessions.isEmpty()) "" else "\nAgent, Chat, CLI and App have separate streaks in each folder; sessions of the same kind share theirs."
         val session = view.session?.let { "${it.source} / ${it.id}" } ?: "-"
         metaArea.text = "Session: $session\nFolder: ${view.cwd ?: "-"}\nLast activity: ${EffortCore.ageText(view.updated)}"
         revalidate()
