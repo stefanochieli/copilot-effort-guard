@@ -122,9 +122,14 @@ export function sessionSource(payload, env = process.env) {
   return env.TERM_PROGRAM === 'vscode' ? 'cli@vscode' : 'cli'
 }
 
-// Sources that belong to the Chat lane: the local agent Chat and the Copilot harness
-// sessions of the Chat panel.
+// Sources of the VS Code Chat panel: the classic local agent Chat and the Copilot
+// harness sessions (the agent window). A session seen as one of these keeps its source.
 export const CHAT_SOURCES = ['vscode-chat', 'copilot@vscode']
+
+// Sources of the Agent lane: the Copilot harness sessions of the Chat panel (agent
+// window). The classic Chat (`vscode-chat`) keeps the Chat lane: it is due to disappear
+// with the Local harness, and its numbers should not mix with the agent window's.
+export const AGENT_SOURCES = ['copilot@vscode']
 
 // Sources of the App lane: the GitHub Copilot desktop app.
 export const APP_SOURCES = ['copilot-app']
@@ -219,8 +224,8 @@ export function touchSession(sessions, session, now = new Date(), limit = 5) {
 // prompt in one never closes the other's turn. The turn log is shared (each entry
 // says which lane wrote it) and the top-level fields mirror the lane that acted
 // last, so older extensions keep working.
-export const LANES = ['chat', 'cli', 'app']
-const LANE_NAME = { chat: 'Chat', cli: 'CLI', app: 'App' }
+export const LANES = ['agent', 'chat', 'cli', 'app']
+const LANE_NAME = { agent: 'Agent', chat: 'Chat', cli: 'CLI', app: 'App' }
 const LANE_KEYS = ['turn', 'streak', 'calm', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId']
 
 // A new episode starts after a pause (no hook of this lane for gapMinutes) or, when
@@ -237,8 +242,39 @@ export function newEpisode(view, { last, now = new Date(), gapMinutes = DEFAULT_
   return { ...next, streak: 0, pendingWarning: null, pendingRerun: null, episode: byGap ? 'gap' : 'session' }
 }
 
+// A pause inside a turn: two tool events of the same lane more than `minutes` apart
+// (an edit waiting for hours, the PC asleep). Measured on tool events only: the time
+// between the end of a turn and the next prompt is the person's, and a gap there already
+// starts a new episode. The longest pause of the turn is kept, in whole minutes.
+export function notePause(view, { last, now = new Date(), minutes = DEFAULT_GAP_MINUTES } = {}) {
+  const idle = last && minutes > 0 ? now.getTime() - new Date(last).getTime() : 0
+  if (!Number.isFinite(idle) || idle <= minutes * 60_000) return view
+  const pause = Math.round(idle / 60_000)
+  return pause > (view.turn?.pause ?? 0) ? { ...view, turn: { ...view.turn, pause } } : view
+}
+
+// Before 0.20.0 the agent window (`copilot@vscode`) shared the Chat lane. Its turns
+// and its open lane move to the Agent lane, as far as the session list can tell: log
+// entries of a known agent-window session, and the Chat lane itself when its session is
+// one of those (or no classic Chat session was ever seen). Idempotent.
+export function splitAgentLane(state) {
+  const sessions = Array.isArray(state?.sessions) ? state.sessions : []
+  const agentIds = new Set(sessions.filter(x => AGENT_SOURCES.includes(x?.source)).map(x => x.id))
+  if (!agentIds.size) return state
+  let next = state
+  const isAgent = e => e?.kind === 'chat' && agentIds.has(e.session)
+  if (Array.isArray(state.log) && state.log.some(isAgent)) next = { ...next, log: state.log.map(e => (isAgent(e) ? { ...e, kind: 'agent' } : e)) }
+  const chat = state.lanes?.chat
+  if (chat && !state.lanes.agent && (agentIds.has(chat.sessionId) || !sessions.some(x => x?.source === 'vscode-chat'))) {
+    const { chat: moved, ...rest } = state.lanes
+    next = { ...next, lanes: { ...rest, agent: moved }, ...(state.lane === 'chat' ? { lane: 'agent' } : {}) }
+  }
+  return next
+}
+
 export function laneOf(source) {
   if (APP_SOURCES.includes(source)) return 'app'
+  if (AGENT_SOURCES.includes(source)) return 'agent'
   return CHAT_SOURCES.includes(source) ? 'chat' : 'cli'
 }
 
@@ -313,7 +349,7 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     const rerun = reds ? suggestRerun(command, text, { shell: tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
-  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
+  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
   if (!reason) {
@@ -366,6 +402,9 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
       ? `effort-guard: ${calm} clean turns in a row. The task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.`
       : null
   const entry = { ts: now.toISOString(), struggled, reason, streak }
+  // Minutes of the longest silence inside the turn (see notePause): a pause or a PC
+  // gone to sleep, not work.
+  if (state.turn.pause) entry.pause = state.turn.pause
   if (green && state.turn.struggled) entry.cleared = state.turn.reason ?? true
   const { tests, files } = state.turn
   if (tests) entry.tests = tests
@@ -1046,7 +1085,7 @@ function main() {
   const { threshold, calmThreshold, gapMinutes, resetOnSession } = thresholds(process.env, config)
   const rules = errorRules(config)
   withLock(path, () => {
-    const before = load(path)
+    const before = splitAgentLane(load(path))
     const session = readSession(payload)
     // A session that already showed itself as Chat stays Chat: its prompt events carry no
     // tool name, so on their own they would look like the CLI and split one conversation
@@ -1058,7 +1097,7 @@ function main() {
     // The pause is measured on prompts only: a long build inside a turn is not a pause.
     const view = laneView(before, lane)
     const last = before.lanes ? before.lanes[lane]?.last : before.updated
-    const start = event === 'prompt' ? newEpisode(view, { last, now, gapMinutes, sessionId: session.id, resetOnSession }) : view
+    const start = event === 'prompt' ? newEpisode(view, { last, now, gapMinutes, sessionId: session.id, resetOnSession }) : event === 'tool' || event === 'failure' ? notePause(view, { last, now, minutes: gapMinutes > 0 ? gapMinutes : DEFAULT_GAP_MINUTES }) : view
     const result = run(event, payload, start, threshold, now, calmThreshold, lane, { rules, session, cloud })
     if (result.duplicate) {
       return

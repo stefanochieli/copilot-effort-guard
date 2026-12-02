@@ -860,14 +860,15 @@ test('cloud-only hook file: bash only, no code in the repo, a no-op outside the 
   assert.equal(out, '')
 })
 
-test('a Copilot session of the VS Code Chat panel goes to the Chat lane, the terminal CLI to the CLI lane', () => {
+test('a Copilot session of the VS Code Chat panel goes to the Agent lane, the terminal CLI to the CLI lane', () => {
   const tool = { sessionId: 's', toolName: 'edit', toolArgs: { path: 'a' } }
   // Shapes of Stefano's 2026-11-24 capture.
   assert.equal(sessionSource(tool, { COPILOT_CLI: '1', COPILOT_HOME: 'C:\\Users\\x\\.copilot' }), 'copilot@vscode')
   assert.equal(sessionSource(tool, { COPILOT_CLI: '1', TERM_PROGRAM: 'vscode' }), 'cli@vscode')
   assert.equal(sessionSource(tool, { COPILOT_CLI: '1', COPILOT_HOME: 'x', WT_SESSION: 'w' }), 'cli', 'a CLI in Windows Terminal stays CLI')
   assert.equal(sessionSource(tool, { COPILOT_CLI: '1' }), 'cli')
-  assert.equal(laneOf('copilot@vscode'), 'chat')
+  assert.equal(laneOf('copilot@vscode'), 'agent')
+  assert.equal(laneOf('vscode-chat'), 'chat', 'the classic Chat keeps its lane')
 })
 
 test('the GitHub Copilot app goes to its own App lane, even with TERM_PROGRAM=vscode', () => {
@@ -916,4 +917,65 @@ test('rerun: the cloud advice inside the job carries it too', () => {
     advice = r.stdout?.additionalContext ?? advice
   }
   assert.match(advice, /re-read the first error.*To rerun only the failed tests: pytest tests\/test_a.py::test_x$/)
+})
+
+import { notePause, splitAgentLane, AGENT_SOURCES } from '../src/effort-guard.mjs'
+
+test('notePause keeps the longest silence between tool events of a turn, in minutes', () => {
+  const now = new Date('2026-12-02T12:00:00Z')
+  const view = { turn: { struggled: false, reason: null, command: null }, streak: 0, log: [] }
+  assert.equal(notePause(view, { last: '2026-12-02T11:45:00Z', now, minutes: 30 }), view, '15 min is not a pause')
+  const paused = notePause(view, { last: '2026-12-02T09:31:00Z', now, minutes: 30 })
+  assert.equal(paused.turn.pause, 149)
+  assert.equal(notePause(paused, { last: '2026-12-02T11:00:00Z', now, minutes: 30 }).turn.pause, 149, 'a shorter pause does not replace a longer one')
+  assert.equal(notePause(view, { last: null, now }), view)
+  assert.equal(notePause(view, { last: '2026-12-02T01:00:00Z', now, minutes: 0 }), view, '0 switches it off')
+  // The pause survives a failing tool and lands on the logged turn.
+  const failed = onTool(paused, failingTest)
+  assert.equal(failed.turn.pause, 149)
+  const closed = closeTurn({ ...failed, started: true }, 3, now)
+  assert.equal(closed.state.log.at(-1).pause, 149)
+  assert.equal(closed.state.turn.pause, undefined, 'the next turn starts without it')
+})
+
+test('splitAgentLane moves the agent window out of the Chat lane, once', () => {
+  assert.deepEqual(AGENT_SOURCES, ['copilot@vscode'])
+  const state = {
+    lane: 'chat',
+    sessions: [{ source: 'copilot@vscode', id: 'abc' }, { source: 'cli@vscode', id: 'zzz' }],
+    lanes: { chat: { streak: 2, sessionId: 'abc' }, cli: { streak: 0 } },
+    log: [{ kind: 'chat', session: 'abc' }, { kind: 'chat', session: 'old' }, { kind: 'cli', session: 'zzz' }],
+  }
+  const next = splitAgentLane(state)
+  assert.deepEqual(Object.keys(next.lanes).sort(), ['agent', 'cli'])
+  assert.equal(next.lanes.agent.streak, 2)
+  assert.equal(next.lane, 'agent')
+  assert.deepEqual(next.log.map(e => e.kind), ['agent', 'chat', 'cli'], 'unknown sessions stay where they were')
+  assert.deepEqual(splitAgentLane(next), next)
+  // A classic Chat lane (vscode-chat session) stays Chat.
+  const classic = { sessions: [{ source: 'vscode-chat', id: 'c1' }, { source: 'copilot@vscode', id: 'a1' }], lanes: { chat: { streak: 1, sessionId: 'c1' } }, log: [] }
+  assert.ok(splitAgentLane(classic).lanes.chat)
+  assert.equal(splitAgentLane({ log: [] }).log.length, 0)
+})
+
+test('end to end: an agent-window session moves to the Agent lane and a 3 h silence in a turn is logged as a pause', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eg-agent-'))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['TERM_PROGRAM', 'WT_SESSION', 'TERM_SESSION_ID', 'COPILOT_WORKSPACE_PATH', 'COPILOT_WORKSPACE_NAME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN', 'VSCODE_GIT_IPC_HANDLE'].includes(k)))
+  Object.assign(env, { EFFORT_GUARD_DIR: dir, COPILOT_CLI: '1', COPILOT_HOME: dir, EFFORT_GUARD_DEBUG: '' })
+  const threeHoursAgo = new Date(Date.now() - 3 * 3600_000).toISOString()
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    turn: { struggled: false, reason: null, command: null }, streak: 0, calm: 1, log: [{ ts: threeHoursAgo, struggled: false, streak: 0, kind: 'chat', session: 'sessabc1' }],
+    sessions: [{ source: 'copilot@vscode', id: 'sessabc1', last: threeHoursAgo }],
+    lanes: { chat: { turn: { struggled: false, reason: null, command: null }, streak: 0, calm: 1, started: true, sessionId: 'sessabc1', last: threeHoursAgo } },
+  }))
+  const call = (payload, arg) => execFileSync('node', ['src/effort-guard.mjs', arg], { input: JSON.stringify(payload), env, encoding: 'utf8' })
+  call({ sessionId: 'sessabc1', toolName: 'edit', toolArgs: { path: 'a.ts' }, toolResult: { resultType: 'success' } }, 'tool')
+  call({ sessionId: 'sessabc1', timestamp: Date.now(), prompt: 'next' }, 'prompt')
+  const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
+  assert.equal(state.lanes.chat, undefined)
+  assert.ok(state.lanes.agent)
+  assert.equal(state.log[0].kind, 'agent')
+  const last = state.log.at(-1)
+  assert.equal(last.kind, 'agent')
+  assert.ok(last.pause >= 179 && last.pause <= 181, `pause ${last.pause}`)
 })

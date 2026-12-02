@@ -23,7 +23,7 @@ Gli hook di [copilot-effort-guard](https://github.com/stefanochieli/copilot-effo
 
 **Nel pannello laterale** (icona *Effort Guard* nell'Activity Bar, o clic sulla voce di stato): barra grande colorata, avanzamento verso la serie di turni puliti, cronologia degli ultimi turni (verde pulito, rosso faticoso), suggerimento con un'etichetta sull'azione (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), sessioni recenti e ultima attività.
 
-**Chat e CLI affiancate**: se nella cartella lavorano sia la Copilot Chat sia la Copilot CLI, il pannello mostra due riquadri, *Chat* e *CLI*, ognuno con la sua serie, lo stato del turno e quando è arrivato l'ultimo hook. Barra, colore e consiglio seguono la corsia che ha più bisogno di attenzione (a pari livello, la più recente), e il consiglio dice a quale si riferisce. *Reset* azzera entrambe. Se il riquadro *Chat* non si aggiorna mentre la chat lavora, gli hook della chat non stanno arrivando: controlla con `node ~/.copilot/effort-guard/effort-guard.mjs doctor` (colonna `src=`).
+**Corsie affiancate**: la agent window di VS Code (sessioni Copilot del pannello Chat, `copilot@vscode`) ha la corsia *Agent*, la chat classica (`vscode-chat`) la corsia *Chat*, la Copilot CLI la corsia *CLI* e l'app GitHub Copilot la corsia *App*. Se nella cartella ne lavorano più di una, il pannello mostra un riquadro per ciascuna, come *Agent* e *CLI*, ognuno con la sua serie, lo stato del turno e quando è arrivato l'ultimo hook. Barra, colore e consiglio seguono la corsia che ha più bisogno di attenzione (a pari livello, la più recente), e il consiglio dice a quale si riferisce. *Reset* azzera entrambe. Se il riquadro *Chat* non si aggiorna mentre la chat lavora, gli hook della chat non stanno arrivando: controlla con `node ~/.copilot/effort-guard/effort-guard.mjs doctor` (colonna `src=`).
 
 **Nelle notifiche**: un avviso quando la serie raggiunge la soglia, uno al doppio e uno quando il task sembra facile, sempre con l'azione consigliata.
 
@@ -45,7 +45,11 @@ Sezione *Result quality* del pannello: punteggio degli ultimi turni calcolato da
 
 ## Storico
 
-Il pannello mostra i turni degli ultimi 14 giorni (in rosso quelli faticosi) e i motivi più frequenti. *Effort Guard: Export history as CSV* esporta tutti i turni registrati di tutti i progetti (data, esito, motivo; nessun comando né output). In coda alle colonne storiche ci sono `kind` (Chat/CLI), `session`, `agent` (solo se Copilot passa il nome dell'agente all'hook), `episode` (`gap` quando la serie è ripartita dopo una pausa) e `cleared` (motivo annullato da test verdi); i turni registrati prima di queste colonne le lasciano vuote.
+Il pannello mostra i turni degli ultimi 14 giorni (in rosso quelli faticosi) e i motivi più frequenti. *Effort Guard: Export history as CSV* esporta tutti i turni registrati di tutti i progetti (data, esito, motivo; nessun comando né output). In coda alle colonne storiche ci sono `kind` (Agent/Chat/CLI/App), `session`, `agent` (solo se Copilot passa il nome dell'agente all'hook), `episode` (`gap` quando la serie è ripartita dopo una pausa), `cleared` (motivo annullato da test verdi) e `pause_min` (minuti della pausa più lunga dentro il turno); i turni registrati prima di queste colonne le lasciano vuote.
+
+**Pause lunghe**: se dentro un turno passano più di 30 minuti tra due eventi dei tool della stessa corsia (una modifica rimasta in attesa, il PC sospeso), il turno è segnato con un bordo tratteggiato in *Last turns*, con la durata nel tooltip, e una riga sotto dice che non è lavoro. La soglia è la stessa di `gapMinutes`. Il tempo tra la fine di un turno e il prompt successivo non conta: è tuo, e lì una pausa apre già un nuovo episodio.
+
+**Coda di agenti**: le sessioni che girano in un worktree accanto al progetto, cioè una cartella `<progetto>-agent` o un worktree git su un ramo `agent/queue-*`, compaiono in *Sessions in this folder and its queue* con l'etichetta `queue · <cartella>`. Le loro serie restano separate da quelle del progetto.
 
 ## Sessioni: chat e CLI
 
