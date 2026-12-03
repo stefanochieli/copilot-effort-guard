@@ -446,6 +446,8 @@ test('summarisePayloads reports shapes, not values', () => {
   const line = JSON.stringify({ event: 'tool', payload: { toolName: 'bash', toolArgs: '{"command":"secret"}', toolResult: { resultType: 'success', textResultForLlm: 'x' } } })
   const [g] = summarisePayloads([line, line])
   assert.equal(g.count, 2)
+  const stamped = e => JSON.stringify({ ts: e, event: 'prompt', payload: {} })
+  assert.equal(summarisePayloads([stamped('2026-12-02T10:00:00Z'), stamped('2026-12-02T16:06:00Z')])[0].last, '2026-12-02T16:06:00Z', 'the last event of each group is shown')
   assert.match(g.argKeys, /command/)
   assert.equal(JSON.stringify(g).includes('secret'), false)
   const [h] = summarisePayloads([JSON.stringify({ event: 'prompt', source: 'vscode-chat', hostEnv: ['ELECTRON_RUN_AS_NODE'], payload: { sessionId: 'x' } })])
@@ -668,11 +670,52 @@ test('log entries carry the session and, when the host sends one, the agent', ()
   assert.equal(agentOf({ agent: { name: 'planner' } }), 'planner')
   assert.equal(agentOf({ subagent_type: 'implementation<x>' }), 'implementationx')
   assert.equal(agentOf({}), null)
-  const s = { ...emptyState(), started: true, log: [{}], turn: { struggled: true, reason: 'tool_error', command: 'x' } }
-  const out = runHook('prompt', { prompt: 'go', agentName: 'validator' }, s, 3, new Date(), 8, 'cli', { session: { id: 'abc', source: 'cli' } })
+  // An id is not a name (a sub-agent's agentId is a UUID).
+  assert.equal(agentOf({ agentId: '57dba62b-87ca-478b-a7e5-1453f7669f49' }), null)
+  assert.equal(agentOf({ agent_id: 'f7669f4957dba62b87ca' }), null)
+  assert.equal(agentOf({ agent: { id: '57dba62b-87ca-478b-a7e5-1453f7669f49', name: 'reviewer' } }), 'reviewer')
+  // The entry carries the session and agent of the prompt that OPENED the turn.
+  let s = { ...emptyState(), started: true, log: [{}] }
+  s = runHook('prompt', { prompt: 'go', agentName: 'validator' }, s, 3, new Date(), 8, 'cli', { session: { id: 'abc', source: 'cli' } }).state
+  s = runHook('tool', failingTest, s, 3).state
+  const out = runHook('prompt', { prompt: 'next' }, s, 3, new Date(), 8, 'cli', { session: { id: 'def', source: 'cli' } })
   assert.deepEqual([out.state.log.at(-1).kind, out.state.log.at(-1).session, out.state.log.at(-1).agent], ['cli', 'abc', 'validator'])
-  const anon = runHook('prompt', { prompt: 'go' }, s, 3, new Date(), 8, 'cli', { session: { id: '-', source: 'cli' } })
+  assert.equal(out.state.turn.session, 'def')
+  const anon = runHook('prompt', { prompt: 'go' }, { ...emptyState(), started: true, log: [{}], turn: { struggled: true, reason: 'tool_error', command: 'x' } }, 3, new Date(), 8, 'cli', { session: { id: '-', source: 'cli' } })
   assert.equal('session' in anon.state.log.at(-1), false)
+})
+
+test('queue: each agent keeps its own row, rework and re-edits never cross sessions', () => {
+  const edit = path => ({ toolName: 'edit', toolArgs: { path }, toolResult: { resultType: 'success' } })
+  const green = { toolName: 'powershell', toolArgs: { command: 'mvn test -Dtest=EventCobolMapperTest' }, toolResult: { resultType: 'success', textResultForLlm: '[INFO] Tests run: 134, Failures: 0\n[INFO] BUILD SUCCESS' } }
+  const prompt = (state, id, text) => runHook('prompt', { prompt: text }, state, 3, new Date(), 8, 'cli', { session: { id, source: 'cli' } }).state
+  const tool = (state, p) => runHook('tool', p, state, 3).state
+  let s = { ...emptyState(), started: true }
+  s = prompt(s, 'plan0001', 'scrivi il piano')
+  s = tool(s, edit('docs/plan.md'))
+  s = prompt(s, 'impl000a', 'implementa il piano; correggi gli errori di compilazione')
+  s = tool(s, edit('docs/plan.md'))
+  s = tool(s, edit('src/A.java'))
+  s = tool(s, green)
+  s = prompt(s, 'valid001', 'verifica e sistema se serve')
+  s = prompt(s, 'next0001', 'go')
+  const [plan, impl, valid] = s.log.slice(-3)
+  assert.deepEqual([plan.session, impl.session, valid.session], ['plan0001', 'impl000a', 'valid001'])
+  assert.equal(plan.rework, undefined, 'the implementation prompt is not a reaction to the planner')
+  assert.equal(impl.rework, undefined, 'nor is the validator prompt to the implementation')
+  assert.equal(impl.reedits, undefined, 'the plan touched by the planner is not a re-edit of the implementation')
+  assert.equal(impl.tests, 'green', 'the green tests stay on the implementation row')
+  assert.equal(valid.reedits, undefined)
+  assert.equal(valid.tests, undefined)
+  // In one session a follow-up asking to fix it is still rework, and the same file is a re-edit.
+  let t = { ...emptyState(), started: true }
+  t = prompt(t, 'solo0001', 'aggiungi il mapper')
+  t = tool(t, edit('src/A.java'))
+  t = prompt(t, 'solo0001', 'non funziona, correggi')
+  t = tool(t, edit('src/A.java'))
+  t = prompt(t, 'solo0001', 'ok grazie')
+  assert.equal(t.log.at(-2).rework, true)
+  assert.equal(t.log.at(-1).reedits, 1)
 })
 
 // --- Review of 2026-11-16 ------------------------------------------------------------

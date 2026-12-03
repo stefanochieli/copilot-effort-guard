@@ -349,7 +349,7 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     const rerun = reds ? suggestRerun(command, text, { shell: tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
-  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
+  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
   if (!reason) {
@@ -374,9 +374,13 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
 
 // Files written in this turn that one of the last RECENT_TURNS turns had written too.
 const RECENT_TURNS = 3
-function reedits(files, recent) {
+// Only turns of the same session count: in a queue every agent is a session of its
+// own, and the next agent touching the plan the previous one touched is not rework.
+// Entries are { s: session, f: files }; plain arrays (before 0.21.0) have no session.
+function reedits(files, recent, session = null) {
   if (!files?.length || !Array.isArray(recent)) return 0
-  const seen = new Set(recent.flat())
+  const same = recent.filter(r => Array.isArray(r) || !session || !r?.s || r.s === session)
+  const seen = new Set(same.flatMap(r => (Array.isArray(r) ? r : Array.isArray(r?.f) ? r.f : [])))
   return files.filter(f => seen.has(f)).length
 }
 
@@ -408,9 +412,14 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if (green && state.turn.struggled) entry.cleared = state.turn.reason ?? true
   const { tests, files } = state.turn
   if (tests) entry.tests = tests
-  const again = reedits(files, state.recentFiles)
+  // Who ran the turn: the session and agent of the prompt that opened it, not of the
+  // prompt that closes it (in a queue that is the next agent).
+  const turnSession = state.turn.session ?? null
+  if (turnSession) entry.session = turnSession
+  if (state.turn.agent) entry.agent = state.turn.agent
+  const again = reedits(files, state.recentFiles, turnSession)
   if (again) entry.reedits = again
-  const recentFiles = files?.length ? [...(state.recentFiles ?? []), files].slice(-RECENT_TURNS) : (state.recentFiles ?? []).slice(-RECENT_TURNS)
+  const recentFiles = files?.length ? [...(state.recentFiles ?? []), { s: turnSession, f: files }].slice(-RECENT_TURNS) : (state.recentFiles ?? []).slice(-RECENT_TURNS)
   // Two steps: first more thinking, then (if the streak keeps growing) a stronger model.
   const where = `${streak} struggling turns in a row (failed commands/tests)${command ? `, last: ${command.slice(0, 60)}` : ''}.`
   const warning =
@@ -766,10 +775,14 @@ export function withRerun(advice, rerun) {
 // session and timestamp. Without both there is no safe way to tell, so no key.
 // Name of the agent (custom agent, subagent) when the host sends one. Not confirmed
 // for Copilot yet: `effort-guard payloads` lists the keys that really arrive.
+// An id is not a name: a sub-agent's `agentId` is a UUID (Stefano's CSV, 2026-12-02).
+const ID_LIKE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[0-9]+)$/i
+
 export function agentOf(payload) {
   const v = pick(payload, 'agent', 'agentName', 'agent_name', 'agentId', 'agent_id', 'subagent', 'subagentType', 'subagent_type', 'chatMode')
-  const name = typeof v === 'object' && v ? pick(v, 'name', 'id', 'slug') : v
-  return typeof name === 'string' && name.trim() ? name.trim().replace(/[^\w .:@/-]/g, '').slice(0, 40) : null
+  const name = typeof v === 'object' && v ? pick(v, 'name', 'slug', 'id') : v
+  if (typeof name !== 'string' || !name.trim() || ID_LIKE.test(name.trim())) return null
+  return name.trim().replace(/[^\w .:@/-]/g, '').slice(0, 40) || null
 }
 
 export function promptKey(payload) {
@@ -818,17 +831,23 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     const closed = closeTurn(state, threshold, now, calmThreshold)
     let next = key ? { ...closed.state, lastPromptKey: key } : closed.state
     // Not `log.length` grew: a full log (LOG_LIMIT) keeps its length when a turn is added.
+    // The closed entry already carries the session and agent that ran it (closeTurn);
+    // here only the lane and the episode.
     if (closed.logged) {
-      // Who ran the turn: the lane, the session and (when the host says) the agent.
-      const agent = agentOf(payload)
-      const tags = { ...(lane ? { kind: lane } : {}), ...(session?.id && session.id !== '-' ? { session: session.id } : {}), ...(agent ? { agent } : {}), ...(state.episode ? { episode: state.episode } : {}) }
+      const tags = { ...(lane ? { kind: lane } : {}), ...(state.episode ? { episode: state.episode } : {}) }
       if (Object.keys(tags).length) next = { ...next, log: [...next.log.slice(0, -1), { ...next.log.at(-1), ...tags }] }
     }
+    // The turn that starts now remembers who runs it.
+    const sessionId = session?.id && session.id !== '-' ? session.id : null
+    const agent = agentOf(payload)
+    if (sessionId || agent) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}) } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // A prompt asking to fix or redo marks the turn it reacts to: the last one closed
-    // in the same lane (Chat and CLI turns interleave in the shared log).
+    // in the same lane (Chat and CLI turns interleave in the shared log) and, when both
+    // are known, in the same session: the prompt of the next agent of a queue is not a
+    // reaction to the previous agent's work.
     if (closed.logged && looksLikeRework(pick(payload, 'prompt', 'user_prompt', 'userPrompt'))) {
-      const i = next.log.findLastIndex(e => !lane || !e.kind || e.kind === lane)
+      const i = next.log.findLastIndex(e => (!lane || !e.kind || e.kind === lane) && (!sessionId || !e.session || e.session === sessionId))
       if (i >= 0) {
         const log = [...next.log]
         log[i] = { ...log[i], rework: true }
@@ -918,7 +937,8 @@ export function summarisePayloads(lines) {
     const exitCode = tool ? exitCodeOf(result && typeof result === 'object' ? result : {}, text) : null
     const g = { event: rec.event, source: rec.source ?? '', hostEnv: (rec.hostEnv ?? []).join(', '), keys, tool, argKeys, resultKeys, resultType: resultType ?? '', exitCode, parseError: rec.stdinError ?? '' }
     const id = JSON.stringify(g)
-    groups.set(id, { ...g, count: (groups.get(id)?.count ?? 0) + 1 })
+    const prev = groups.get(id)
+    groups.set(id, { ...g, count: (prev?.count ?? 0) + 1, last: rec.ts && (!prev?.last || rec.ts > prev.last) ? rec.ts : prev?.last ?? null })
   }
   return [...groups.values()].sort((a, b) => b.count - a.count)
 }
@@ -930,8 +950,12 @@ function payloads() {
   } catch {
     return console.log('effort-guard: no payloads.jsonl here. Switch the capture on (button "Capture payloads" in the extension, or EFFORT_GUARD_DEBUG=1) and use Copilot first.')
   }
+  // The capture is one file per folder: say which, and how fresh it is, so a summary
+  // that looks stuck can be told apart from one read in the wrong folder.
+  const stamps = lines.map(l => /"ts":"([^"]+)"/.exec(l)?.[1]).filter(Boolean).sort()
+  console.log(`effort-guard payloads: ${lines.length} events captured for ${activeCwd}${stamps.length ? `, ${stamps[0]} -> ${stamps.at(-1)}` : ''}. One capture per folder (a queue worktree has its own); source = what each event looked like on its own.`)
   for (const g of summarisePayloads(lines)) {
-    console.log(`${g.count}x ${g.event}${g.tool ? ` tool=${g.tool}` : ''} source=${g.source || '-'}\n   host env: ${g.hostEnv || '-'}\n   payload keys: ${g.keys}\n   tool args keys: ${g.argKeys || '-'}\n   result keys: ${g.resultKeys || '-'} resultType=${g.resultType || '-'} exitCode=${g.exitCode ?? '-'}${g.parseError ? `\n   STDIN ERROR: ${g.parseError}` : ''}`)
+    console.log(`${g.count}x ${g.event}${g.tool ? ` tool=${g.tool}` : ''} source=${g.source || '-'}${g.last ? ` last=${g.last}` : ''}\n   host env: ${g.hostEnv || '-'}\n   payload keys: ${g.keys}\n   tool args keys: ${g.argKeys || '-'}\n   result keys: ${g.resultKeys || '-'} resultType=${g.resultType || '-'} exitCode=${g.exitCode ?? '-'}${g.parseError ? `\n   STDIN ERROR: ${g.parseError}` : ''}`)
   }
 }
 
