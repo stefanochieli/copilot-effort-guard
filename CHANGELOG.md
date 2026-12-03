@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.2] — 2026-12-03
+
+### Correzioni
+
+- agent and plan from CHAIN_AGENT/CHAIN_PLAN, queue bookkeeping out of re-edits, missing reads apart (#100)
+
 ## [0.20.1] — 2026-12-03
 
 ### Correzioni
