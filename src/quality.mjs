@@ -15,7 +15,9 @@ export function isEditTool(tool) {
 }
 
 // Short hashes of the edited paths: enough to spot re-edits without storing paths.
-export function editedFiles(args) {
+// Paths under one of the `ignore` prefixes (bookkeeping files, see REEDIT_IGNORE in
+// benign.mjs) are left out: rewriting them is the queue's routine, not rework.
+export function editedFiles(args, ignore = []) {
   if (!args || typeof args !== 'object') return []
   const raw = []
   for (const k of ['path', 'filePath', 'file_path', 'file', 'filename', 'target_file']) {
@@ -28,7 +30,8 @@ export function editedFiles(args) {
     for (const m of args.patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$|^\*\*\* Move to:\s*(.+?)\s*$/gm)) raw.push(m[1] ?? m[2])
   }
   const norm = p => p.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase()
-  return [...new Set(raw.slice(0, 50).map(p => createHash('sha1').update(norm(p)).digest('hex').slice(0, 10)))]
+  const skip = p => ignore.some(pre => p.startsWith(pre) || p.includes('/' + pre))
+  return [...new Set(raw.slice(0, 50).map(norm).filter(p => !skip(p)).map(p => createHash('sha1').update(p).digest('hex').slice(0, 10)))]
 }
 
 // A follow-up prompt that asks to correct the previous result (Italian and English).

@@ -1022,3 +1022,79 @@ test('end to end: an agent-window session moves to the Agent lane and a 3 h sile
   assert.equal(last.kind, 'agent')
   assert.ok(last.pause >= 179 && last.pause <= 181, `pause ${last.pause}`)
 })
+
+// --- Field check of 2026-12-03 (points A–F) -------------------------------------------
+import { agentFromEnv, planFromEnv } from '../src/effort-guard.mjs'
+import { isMissingRead, REEDIT_IGNORE } from '../src/benign.mjs'
+
+test('A: the agent and the plan come from CHAIN_AGENT / CHAIN_PLAN when the payload has none', () => {
+  assert.equal(agentFromEnv({ CHAIN_AGENT: 'cli-implementation' }), 'cli-implementation')
+  assert.equal(agentFromEnv({ CHAIN_AGENT: '57dba62b-87ca-478b-a7e5-1453f7669f49' }), null, 'an id is never an agent')
+  assert.equal(agentFromEnv({ EFFORT_GUARD_AGENT: 'planner', CHAIN_AGENT: 'x' }), 'planner')
+  assert.equal(agentFromEnv({}), null)
+  assert.equal(planFromEnv({ CHAIN_PLAN: 'C:\\repo\\.github\\current-plan.md' }), 'current-plan.md')
+  assert.equal(planFromEnv({}), null)
+  const env = { CHAIN_AGENT: 'cli-regression-validator', CHAIN_PLAN: 'current-plan.md' }
+  let s = { ...emptyState(), started: true }
+  s = runHook('prompt', { prompt: 'valida' }, s, 3, new Date(), 8, 'cli', { session: { id: 'e25069f3', source: 'cli' }, env }).state
+  s = runHook('prompt', { prompt: 'next' }, s, 3, new Date(), 8, 'cli', { session: { id: '22c27cba', source: 'cli' }, env: {} }).state
+  assert.deepEqual([s.log.at(-1).session, s.log.at(-1).agent, s.log.at(-1).plan], ['e25069f3', 'cli-regression-validator', 'current-plan.md'])
+  // The payload's own name wins over the environment.
+  const own = runHook('prompt', { prompt: 'x', agentName: 'reviewer' }, { ...emptyState(), started: true }, 3, new Date(), 8, 'cli', { session: { id: 'a', source: 'cli' }, env }).state
+  assert.equal(own.turn.agent, 'reviewer')
+})
+
+test('A: events.log says whether CHAIN_AGENT reached the hook, and doctor still parses the line', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-chain-'))
+  const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), CHAIN_AGENT: 'cli-implementation', CHAIN_PLAN: 'current-plan.md', EFFORT_GUARD_DEBUG: '' }
+  execFileSync('node', ['src/effort-guard.mjs', 'prompt'], { input: JSON.stringify({ sessionId: 's1', prompt: 'go' }), env, encoding: 'utf8' })
+  const line = readFileSync(join(home, 'st', 'events.log'), 'utf8').trim().split('\n').at(-1)
+  assert.match(line, / agent=cli-implementation chainEnv=yes cwd=/)
+  const parsed = parseEventLine(line)
+  assert.equal(parsed.agent, 'cli-implementation')
+  assert.equal(parsed.chainEnv, 'yes')
+  assert.ok(parsed.cwd)
+  assert.equal(parseEventLine('2026-11-02T10:00:00Z tool tool=bash struggled=false streak=0 session=x src=cli cwd=/r').cwd, '/r', 'old lines still parse')
+  assert.ok(hostEnv({ CHAIN_AGENT: 'x' }).includes('CHAIN_AGENT'))
+})
+
+test('B: queue bookkeeping files are not re-edits; a code file edited again after a red test is', () => {
+  assert.deepEqual(REEDIT_IGNORE, ['.github/pending-tasks/'])
+  const edit = path => ({ toolName: 'edit', toolArgs: { path }, toolResult: { resultType: 'success' } })
+  const cmd = 'mvn test "-Dtest=RecyclesRepositoryUnitTest,RecyclesHandlerTest" -q 2>&1 | Select-String -Pattern "Tests run:|FAIL|ERROR|BUILD"; "mvn exit=$LASTEXITCODE"'
+  const red = { toolName: 'powershell', toolArgs: { command: cmd }, toolResult: { resultType: 'success', textResultForLlm: '[ERROR] Tests run: 12, Failures: 1, Errors: 0, Skipped: 0\n[ERROR] BUILD FAILURE\nmvn exit=1\n<exited with exit code 0>' } }
+  const green = { toolName: 'powershell', toolArgs: { command: cmd }, toolResult: { resultType: 'success', textResultForLlm: '[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0\nmvn exit=0\n<exited with exit code 0>' } }
+  const prompt = (state, id, text) => runHook('prompt', { prompt: text }, state, 3, new Date(), 8, 'cli', { session: { id, source: 'cli' } }).state
+  const tool = (state, p) => runHook('tool', p, state, 3).state
+  let s = { ...emptyState(), started: true }
+  s = prompt(s, 'impl0001', 'implementa')
+  s = tool(s, edit('C:\\repo\\.github\\pending-tasks\\task-1.md'))
+  s = tool(s, edit('src/test/java/RecyclesRepositoryUnitTest.java'))
+  s = tool(s, red)
+  s = tool(s, edit('src/test/java/RecyclesRepositoryUnitTest.java'))
+  s = tool(s, edit('C:\\repo\\.github\\pending-tasks\\task-1.md'))
+  s = tool(s, green)
+  s = prompt(s, 'impl0001', 'aggiorna il registro')
+  s = tool(s, edit('.github/pending-tasks/task-1.md'))
+  s = prompt(s, 'next0001', 'go')
+  const [impl, log] = s.log.slice(-2)
+  assert.equal(impl.reedits, 1, 'only the test file fixed after the red run')
+  assert.equal(impl.tests, 'green', 'D: last result of the turn, read from the text')
+  assert.equal(impl.struggled, false, 'D: red then green is not struggling')
+  assert.equal(log.reedits, undefined, 'the task file again is bookkeeping')
+})
+
+test('E: a view/search of a path that does not exist is counted apart, not as struggle', () => {
+  assert.equal(isMissingRead('view', 'Path does not exist: C:\\repo\\facts.md'), true)
+  assert.equal(isMissingRead('edit', 'Path does not exist'), false, 'only read-only tools')
+  const miss = { toolName: 'view', toolArgs: { path: 'facts.md' }, toolResult: { resultType: 'failure', textResultForLlm: 'Path does not exist' } }
+  let s = onTool(emptyState(), miss)
+  s = onTool(s, { ...miss, toolName: 'glob' })
+  assert.equal(s.turn.struggled, false)
+  assert.equal(s.turn.missingReads, 2)
+  const closed = closeTurn({ ...s, started: true }, 3)
+  assert.equal(closed.state.log.at(-1).missingReads, 2)
+  assert.equal(closed.state.log.at(-1).struggled, false)
+  // A real failure still counts.
+  assert.equal(onTool(emptyState(), { toolName: 'view', toolArgs: {}, toolResult: { resultType: 'failure', textResultForLlm: 'internal error' } }).turn.struggled, true)
+})

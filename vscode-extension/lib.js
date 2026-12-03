@@ -346,12 +346,12 @@ function csvCell(v) {
 // One row per logged turn of every project: no commands, no tool output.
 function toCsv(projects) {
   // New columns go at the end: older rows simply leave them empty.
-  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared', 'pause_min', 'group']]
+  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared', 'pause_min', 'group', 'plan', 'missing_reads']]
   for (const p of projects) {
     const group = projectGroup(p.state.cwd ?? p.dir)
     for (const e of p.state.log ?? []) {
       const q = qualityOf(e)
-      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? '', e.pause ?? '', group])
+      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? '', e.pause ?? '', group, e.plan ?? '', e.missingReads ?? ''])
     }
   }
   return rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n'

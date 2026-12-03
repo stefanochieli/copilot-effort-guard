@@ -21,6 +21,32 @@ export const MISSING_COMMAND = [
 ]
 export const MISSING_EXIT_CODES = [9009, 127]
 
+// A read-only tool (view, search, list) that looks for a path that is not there: the
+// agent checking whether an optional file exists (facts.md, a plan not written yet).
+// Not a struggle; counted apart as `missingReads`.
+export const READ_TOOL = /^(view|read|read_file|glob|grep|rg|search|file_search|grep_search|list_dir|ls|find)$/i
+export const MISSING_PATH = [
+  'path does not exist',
+  'does not exist',
+  'no such file or directory',
+  'cannot find path',
+  'file not found',
+  'no files matched',
+  'non esiste',
+  'impossibile trovare il percorso',
+]
+
+export function isMissingRead(tool, text) {
+  if (!READ_TOOL.test(String(tool ?? ''))) return false
+  const t = String(text ?? '').slice(-TAIL).toLowerCase()
+  return t !== '' && MISSING_PATH.some(s => t.includes(s))
+}
+
+// Bookkeeping files a queue rewrites by design (task status, execution log): editing
+// them again is not rework. Prefixes of the path relative to the repository; extend
+// per repository with "reeditIgnore" in .effort-guard.json.
+export const REEDIT_IGNORE = ['.github/pending-tasks/']
+
 // Commands whose non-zero exit is an answer to a question (does it exist?), on top
 // of grep/diff/test/where in detect.mjs. Matched on the first word of the command.
 export const PROBE_COMMANDS = ['get-childitem', 'gci', 'ls', 'dir', 'test-path', 'get-item', 'stat']
@@ -35,6 +61,7 @@ export function errorRules(config = {}) {
     benign: [...BENIGN_ERRORS, ...lower(config.benignErrors)],
     missing: MISSING_COMMAND,
     probes: [...PROBE_COMMANDS, ...lower(config.probeCommands)],
+    reeditIgnore: [...REEDIT_IGNORE, ...lower(config.reeditIgnore).map(s => s.replace(/\\/g, '/').replace(/^\.\//, ''))],
   }
 }
 
