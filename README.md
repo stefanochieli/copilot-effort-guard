@@ -21,9 +21,11 @@ Hook per **GitHub Copilot** che osserva i turni dell'agente e, dopo N turni "fat
 Accanto allo sforzo, ogni turno chiuso registra segnali sulla qualità del risultato (non cambiano la serie):
 
 - **test**: esito dell'ultimo comando di test/build del turno (`green` / `red`);
-- **rilavorazione**: il prompt successivo chiede di correggere o rifare ("non funziona", "rifai", "still failing", "revert"…); il testo del prompt viene solo classificato, mai salvato;
-- **ritocchi**: file modificati di nuovo che uno dei 3 turni precedenti aveva già modificato (si salvano hash brevi dei percorsi, non i percorsi);
+- **rilavorazione**: il prompt successivo **della stessa sessione** chiede di correggere o rifare ("non funziona", "rifai", "still failing", "revert"…); il testo del prompt viene solo classificato, mai salvato. In una coda il prompt dell'agente successivo è una sessione diversa, quindi non marca il lavoro del precedente;
+- **ritocchi**: file modificati di nuovo che uno dei 3 turni precedenti della stessa sessione aveva già modificato (si salvano hash brevi dei percorsi, non i percorsi);
 - **voto**: 👍/👎 dal pannello delle estensioni, che prevale sugli altri segnali.
+
+Ogni riga del log porta la sessione (e, se l'host lo passa, l'agente) del prompt che ha aperto il turno: fino alla 0.20.0 portava quella del prompt che lo chiudeva, cioè in una coda l'agente successivo.
 
 Punteggio per turno: 100% meno 50 per test rossi, 40 per rilavorazione, 20 per ritocchi; il pannello mostra la media degli ultimi 20 turni con un segnale (buona ≥ 75%, mista ≥ 50%). I nomi dei tool di modifica non sono ancora confermati su una cattura reale: `payloads` li mostra.
 

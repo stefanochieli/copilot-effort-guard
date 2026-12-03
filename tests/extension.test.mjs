@@ -188,9 +188,9 @@ test('thresholds file: validated, merged with other keys', () => {
 
 test('CSV export: one row per turn, quoted when needed, no commands', () => {
   const csv = lib.toCsv([{ dir: 'd', state: { cwd: 'C:\\a,b', log: [{ ts: 't1', struggled: true, reason: 'tool_error', streak: 1 }] } }])
-  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared,pause_min\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,,\n')
+  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared,pause_min,group\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,,,"C:\\a,b"\n')
   const tagged = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't2', struggled: false, reason: null, streak: 0, tests: 'green', kind: 'cli', session: 'ab12', agent: 'reviewer', episode: 'gap', cleared: 'tool_error', pause: 149 }] } }])
-  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error,149')
+  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error,149,d')
   const agent = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't3', struggled: false, streak: 0, kind: 'agent' }] } }])
   assert.equal(agent.split('\n')[1].split(',')[10], 'Agent')
   // The first ten columns keep their position: old exports and new ones line up.
@@ -461,4 +461,19 @@ test('withHookLocation adds the hooks folder once and keeps the others', async (
   assert.deepEqual(lib.withHookLocation(undefined, 'C:\\Users\\a\\.copilot\\hooks'), { 'C:\\Users\\a\\.copilot\\hooks': true })
   const cur = { '.github/hooks': true, 'c:/users/a/.copilot/hooks/': false }
   assert.deepEqual(lib.withHookLocation(cur, 'C:\\Users\\a\\.copilot\\hooks'), { '.github/hooks': true, 'c:/users/a/.copilot/hooks/': true })
+})
+
+test('CSV group: a queue worktree is grouped with its project', () => {
+  const base = mkdtempSync(join(tmpdir(), 'eg-grp-'))
+  const main = join(base, 'register-temporary-layer')
+  const sibling = join(base, 'register-temporary-layer-agent')
+  const linked = join(base, 'wt', 'queue-2')
+  for (const d of [main, sibling, linked]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(linked, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'queue-2')}\n`)
+  assert.equal(lib.projectGroup(main), main)
+  assert.equal(lib.projectGroup(sibling), main)
+  assert.equal(lib.projectGroup(linked), main)
+  assert.equal(lib.projectGroup(join(base, 'lonely-agent')), join(base, 'lonely-agent'), 'no project next to it: its own group')
+  const csv = lib.toCsv([{ dir: 'x', state: { cwd: sibling, log: [{ ts: 't', struggled: false, streak: 0 }] } }])
+  assert.equal(csv.trim().split('\n')[1].split(',').at(-1), main)
 })
