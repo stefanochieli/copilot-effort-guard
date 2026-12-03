@@ -346,11 +346,12 @@ function csvCell(v) {
 // One row per logged turn of every project: no commands, no tool output.
 function toCsv(projects) {
   // New columns go at the end: older rows simply leave them empty.
-  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared', 'pause_min']]
+  const rows = [['project', 'timestamp', 'struggled', 'reason', 'streak', 'tests', 'rework', 'reedits', 'vote', 'quality', 'kind', 'session', 'agent', 'episode', 'cleared', 'pause_min', 'group']]
   for (const p of projects) {
+    const group = projectGroup(p.state.cwd ?? p.dir)
     for (const e of p.state.log ?? []) {
       const q = qualityOf(e)
-      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? '', e.pause ?? ''])
+      rows.push([p.state.cwd ?? p.dir, e.ts ?? '', e.struggled ? 'true' : 'false', e.reason ?? '', e.streak ?? '', e.tests ?? '', e.rework ? 'true' : '', e.reedits ?? '', e.vote ?? '', q === null ? '' : q, LANE_LABEL[e.kind] ?? '', e.session ?? '', e.agent ?? '', e.episode ?? '', e.cleared === true ? 'true' : e.cleared ?? '', e.pause ?? '', group])
     }
   }
   return rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n'
@@ -552,6 +553,25 @@ function queueWorktrees(folder) {
     if (fs.statSync(sibling).isDirectory()) add(sibling, null)
   } catch {}
   return [...out.values()]
+}
+
+// The project a folder belongs to: the main checkout for a linked git worktree (its
+// .git file points into <main>/.git/worktrees/<name>) or for a `<project>-agent`
+// sibling, else the folder itself. Groups a queue with its project in the CSV.
+function projectGroup(cwd) {
+  const dir = String(cwd ?? '')
+  if (!dir) return ''
+  const pointer = readText(path.join(dir, '.git'))
+  const m = pointer && /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(pointer)
+  if (m) return path.resolve(dir, m[1])
+  const trimmed = dir.replace(/[\\/]+$/, '')
+  if (trimmed.endsWith(QUEUE_SUFFIX)) {
+    const main = trimmed.slice(0, -QUEUE_SUFFIX.length)
+    try {
+      if (fs.statSync(main).isDirectory()) return main
+    } catch {}
+  }
+  return dir
 }
 
 // Sessions of the queue worktrees, most recent first, each with the worktree it ran in.
@@ -773,4 +793,4 @@ function withHookLocation(current, dir) {
   return { ...base, [key ?? dir]: true }
 }
 
-module.exports = { minutesText, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
+module.exports = { projectGroup, minutesText, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
