@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.1] — 2026-12-03
+
+### Correzioni
+
+- log rows carry the session that ran the turn; rework and re-edits stay in one session (#98)
+
 ## [0.20.0] — 2026-12-02
 
 ### Novità
