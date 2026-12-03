@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignoresExitCode } from './detect.mjs'
-import { errorRules, isBenignError, isMissingCommand, isProbe } from './benign.mjs'
+import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead } from './benign.mjs'
 import { formatDoctor, renderBar } from './report.mjs'
 import { redact, clip } from './redact.mjs'
 import { isEditTool, editedFiles, looksLikeRework, qualitySummary } from './quality.mjs'
@@ -82,7 +82,7 @@ export function readTool(payload) {
 // never drives the struggle logic.
 const CHAT_KEYS = ['hook_event_name', 'hookEventName', 'session_id', 'transcript_path', 'tool_name', 'tool_input', 'tool_response', 'tool_use_id']
 // Variable names only: their values are never read or logged.
-export const HOST_ENV = ['ELECTRON_RUN_AS_NODE', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'VSCODE_PID', 'VSCODE_IPC_HOOK', 'TERM_PROGRAM', 'WT_SESSION', 'COPILOT_CLI', 'COPILOT_HOME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN', 'COPILOT_WORKSPACE_PATH', 'COPILOT_WORKSPACE_NAME']
+export const HOST_ENV = ['ELECTRON_RUN_AS_NODE', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'VSCODE_PID', 'VSCODE_IPC_HOOK', 'TERM_PROGRAM', 'WT_SESSION', 'COPILOT_CLI', 'COPILOT_HOME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN', 'COPILOT_WORKSPACE_PATH', 'COPILOT_WORKSPACE_NAME', 'CHAIN_AGENT', 'CHAIN_PLAN', 'EFFORT_GUARD_AGENT', 'EFFORT_GUARD_PLAN']
 
 export function hostEnv(env = process.env) {
   return HOST_ENV.filter(k => env[k] !== undefined && env[k] !== '')
@@ -315,12 +315,22 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
   // outcome of the last test/build command.
   const quality = {}
   if (!failed && isEditTool(tool)) {
-    const files = editedFiles(args)
+    const files = editedFiles(args, rules.reeditIgnore ?? [])
     if (files.length) quality.files = [...new Set([...(state.turn.files ?? []), ...files])].slice(0, 200)
+    // A file edited before a red test run and edited again after it: a fix of the
+    // agent's own work inside the turn, counted with the re-edits.
+    const again = files.filter(f => state.turn.redFiles?.includes(f))
+    if (again.length) quality.fixed = [...new Set([...(state.turn.fixed ?? []), ...again])].slice(0, 200)
   }
 
   if (!isShell && !failed) {
     return quality.files ? { ...state, turn: { ...state.turn, ...quality } } : state
+  }
+
+  // A view/search of a path that is not there (an optional file, a plan not written
+  // yet) is the agent looking around, not struggling: counted apart.
+  if (failed && isMissingRead(tool, text)) {
+    return { ...state, turn: { ...state.turn, missingReads: (state.turn.missingReads ?? 0) + 1 } }
   }
 
   const result = pick(payload, 'toolResult', 'tool_response', 'toolResponse', 'tool_result')
@@ -343,13 +353,14 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     // Test/build runs in this turn: the cloud agent has a single turn per job, so its
     // struggle is measured on red runs in a row inside the turn (see cloudWarning).
     const reds = quality.tests === 'red' ? (state.turn.reds ?? 0) + 1 : 0
+    if (reds) quality.redFiles = [...new Set([...(state.turn.redFiles ?? []), ...(state.turn.files ?? [])])].slice(0, 200)
     Object.assign(quality, { runs: (state.turn.runs ?? 0) + 1, redRuns: (state.turn.redRuns ?? 0) + (reds ? 1 : 0), reds, maxReds: Math.max(state.turn.maxReds ?? 0, reds) })
     // The command that reruns only the failed tests, when the output names them.
     // Redacted: it is built from the command line, which can hold a token.
     const rerun = reds ? suggestRerun(command, text, { shell: tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
-  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
+  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
   if (!reason) {
@@ -378,10 +389,10 @@ const RECENT_TURNS = 3
 // own, and the next agent touching the plan the previous one touched is not rework.
 // Entries are { s: session, f: files }; plain arrays (before 0.21.0) have no session.
 function reedits(files, recent, session = null) {
-  if (!files?.length || !Array.isArray(recent)) return 0
+  if (!files?.length || !Array.isArray(recent)) return []
   const same = recent.filter(r => Array.isArray(r) || !session || !r?.s || r.s === session)
   const seen = new Set(same.flatMap(r => (Array.isArray(r) ? r : Array.isArray(r?.f) ? r.f : [])))
-  return files.filter(f => seen.has(f)).length
+  return files.filter(f => seen.has(f))
 }
 
 // Closes the previous turn: updates the streak and log. Returns the warning to
@@ -417,7 +428,11 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   const turnSession = state.turn.session ?? null
   if (turnSession) entry.session = turnSession
   if (state.turn.agent) entry.agent = state.turn.agent
-  const again = reedits(files, state.recentFiles, turnSession)
+  if (state.turn.plan) entry.plan = state.turn.plan
+  if (state.turn.missingReads) entry.missingReads = state.turn.missingReads
+  // Re-edits: files of earlier turns of the session edited again, plus files edited
+  // again after a red test run inside this turn.
+  const again = new Set([...reedits(files, state.recentFiles, turnSession), ...(state.turn.fixed ?? [])]).size
   if (again) entry.reedits = again
   const recentFiles = files?.length ? [...(state.recentFiles ?? []), { s: turnSession, f: files }].slice(-RECENT_TURNS) : (state.recentFiles ?? []).slice(-RECENT_TURNS)
   // Two steps: first more thinking, then (if the streak keeps growing) a stronger model.
@@ -701,7 +716,11 @@ function logEvent(event, payload, state, now = new Date()) {
   const path = join(dir, 'events.log')
   mkdirSync(dir, { recursive: true, mode: DIR_MODE })
   const { tool } = readTool(payload)
-  const line = `${now.toISOString()} ${event}${tool ? ` tool=${tool}` : ''} struggled=${state.turn.struggled} streak=${state.streak} session=${id} src=${source} cwd=${activeCwd}\n`
+  // agent=: what the hook sees for this process (payload, else CHAIN_AGENT /
+  // EFFORT_GUARD_AGENT); chainEnv= says whether the launcher's variable reached the hook.
+  const agent = agentOf(payload) ?? agentFromEnv()
+  const chainEnv = process.env.CHAIN_AGENT !== undefined || process.env.EFFORT_GUARD_AGENT !== undefined ? 'yes' : 'no'
+  const line = `${now.toISOString()} ${event}${tool ? ` tool=${tool}` : ''} struggled=${state.turn.struggled} streak=${state.streak} session=${id} src=${source} agent=${agent ?? '-'} chainEnv=${chainEnv} cwd=${activeCwd}\n`
   appendFileSync(path, line, { mode: FILE_MODE })
   try {
     if (statSync(path).size > 200_000) {
@@ -778,6 +797,20 @@ export function withRerun(advice, rerun) {
 // An id is not a name: a sub-agent's `agentId` is a UUID (Stefano's CSV, 2026-12-02).
 const ID_LIKE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[0-9]+)$/i
 
+// The agent and the plan a launcher (run-chain) puts in the environment of the
+// copilot process; the hooks inherit it when the host passes its environment on.
+// Names only are logged (HOST_ENV); a plan is kept as its file name.
+export function agentFromEnv(env = process.env) {
+  const v = env.EFFORT_GUARD_AGENT || env.CHAIN_AGENT
+  return typeof v === 'string' && v.trim() && !ID_LIKE.test(v.trim()) ? v.trim().replace(/[^\w .:@/-]/g, '').slice(0, 40) || null : null
+}
+
+export function planFromEnv(env = process.env) {
+  const v = env.EFFORT_GUARD_PLAN || env.CHAIN_PLAN
+  if (typeof v !== 'string' || !v.trim()) return null
+  return v.trim().split(/[\\/]/).pop().replace(/[^\w .@-]/g, '').slice(0, 60) || null
+}
+
 export function agentOf(payload) {
   const v = pick(payload, 'agent', 'agentName', 'agent_name', 'agentId', 'agent_id', 'subagent', 'subagentType', 'subagent_type', 'chatMode')
   const name = typeof v === 'object' && v ? pick(v, 'name', 'slug', 'id') : v
@@ -816,7 +849,7 @@ function progressLine(message) {
   return { type: 'progress', message }
 }
 
-export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false } = {}) {
+export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env } = {}) {
   if (event === 'stop' || event === 'end') {
     // Only the cloud agent gets a report: there the session log is the only place to see it.
     return { state, stderr: null, stdout: null, progress: cloud ? progressLine(cloudReport(state)) : null }
@@ -839,8 +872,9 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     }
     // The turn that starts now remembers who runs it.
     const sessionId = session?.id && session.id !== '-' ? session.id : null
-    const agent = agentOf(payload)
-    if (sessionId || agent) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}) } }
+    const agent = agentOf(payload) ?? agentFromEnv(env)
+    const plan = planFromEnv(env)
+    if (sessionId || agent || plan) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}) } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // A prompt asking to fix or redo marks the turn it reacts to: the last one closed
     // in the same lane (Chat and CLI turns interleave in the shared log) and, when both

@@ -22,8 +22,12 @@ Accanto allo sforzo, ogni turno chiuso registra segnali sulla qualità del risul
 
 - **test**: esito dell'ultimo comando di test/build del turno (`green` / `red`);
 - **rilavorazione**: il prompt successivo **della stessa sessione** chiede di correggere o rifare ("non funziona", "rifai", "still failing", "revert"…); il testo del prompt viene solo classificato, mai salvato. In una coda il prompt dell'agente successivo è una sessione diversa, quindi non marca il lavoro del precedente;
-- **ritocchi**: file modificati di nuovo che uno dei 3 turni precedenti della stessa sessione aveva già modificato (si salvano hash brevi dei percorsi, non i percorsi);
+- **ritocchi**: file modificati di nuovo che uno dei 3 turni precedenti della stessa sessione aveva già modificato, più i file modificati di nuovo dopo un test rosso nello stesso turno (si salvano hash brevi dei percorsi, non i percorsi). Non contano i file di servizio della coda: `.github/pending-tasks/**` di default, altri prefissi con `"reeditIgnore": ["chain-logs/"]` in `.effort-guard.json`. Conta la chiamata al tool di modifica, non il diff: un `edit` che riscrive lo stesso contenuto vale come modifica;
 - **voto**: 👍/👎 dal pannello delle estensioni, che prevale sugli altri segnali.
+
+Agente e piano: se il payload non porta il nome dell'agente, l'hook lo prende da `CHAIN_AGENT` (o `EFFORT_GUARD_AGENT`) nell'ambiente del processo copilot, e il piano da `CHAIN_PLAN` (o `EFFORT_GUARD_PLAN`, solo il nome del file). Gli id (UUID) non diventano mai un agente. Ogni riga di `events.log` dice `agent=` e `chainEnv=yes|no`, cioè se la variabile è arrivata all'hook.
+
+Le letture di percorsi che non esistono (un `view`/`glob`/`grep` su un file opzionale o non ancora creato) non sono fatica: vanno in `missingReads` (colonna `missing_reads` del CSV).
 
 Ogni riga del log porta la sessione (e, se l'host lo passa, l'agente) del prompt che ha aperto il turno: fino alla 0.20.0 portava quella del prompt che lo chiudeva, cioè in una coda l'agente successivo.
 
