@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.3] — 2026-12-04
+
+### Correzioni
+
+- queue rows without false rework/re-edits, test result from text, denied apart (#102)
+
 ## [0.20.2] — 2026-12-03
 
 ### Correzioni
