@@ -234,6 +234,11 @@ class EffortCoreTest {
         assertEquals(listOf(0, 0, 0), reset.lanes.map { it.streak })
         assertFalse(reset.struggling)
         assertEquals(0, reset.lanes.single { it.kind == "cli" }.calm)
+        // The open turn keeps its session, so the row it becomes still names it.
+        val kept = EffortCore.resetRaw(Json.parseObject("""{"turn":{"struggled":true,"session":"s1","agent":"planner"},"log":[]}"""))["turn"] as Map<*, *>
+        assertEquals("s1", kept["session"])
+        assertEquals("planner", kept["agent"])
+        assertEquals(false, kept["struggled"])
     }
 
     @Test

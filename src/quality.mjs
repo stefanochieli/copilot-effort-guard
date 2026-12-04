@@ -1,6 +1,7 @@
 // Signals about the quality of the result (not the effort), kept per closed turn:
 //   tests   'green' | 'red'   last test/build command of the turn
-//   rework  true              the next prompt asked to fix or redo it
+//   rework  true              a file it wrote was written again after a red test or a
+//                             failed command (in the turn, or in the next turn of the session)
 //   reedits N                 files edited again that an earlier recent turn had edited
 //   vote    'up' | 'down'     explicit vote from the IDE panel
 // Nothing here changes the streak: quality is shown next to the effort, not mixed into it.
@@ -48,28 +49,6 @@ export function editedFiles(args, ignore = [], cwd = null) {
   const skip = p => ignore.some(pre => p.startsWith(pre) || p.includes('/' + pre))
   const paths = raw.slice(0, 50).map(norm).map(local).filter(p => p && !skip(p))
   return [...new Set(paths.map(p => createHash('sha1').update(p).digest('hex').slice(0, 10)))]
-}
-
-// A follow-up prompt that asks to correct the previous result (Italian and English).
-// The prompt text is only classified here, never stored.
-const REWORK = [
-  /\bnon (funziona|va|compila|parte|passa)\b/i,
-  /\b(è|e'|hai fatto|risulta) sbagliat/i,
-  /\b(ancora|di nuovo) (errore|errori|rotto|fallisce|non)/i,
-  /\b(rifai|riprova|correggi|aggiusta)\b/i,
-  // "sistema" is also a noun ("il sistema di login"): only as the verb opening a sentence.
-  /(?:^|[.!?;:\n]\s*)sistema\b/i,
-  /\b(annulla|ripristina|torna indietro)\b/i,
-  /\b(doesn'?t|does not|didn'?t|did not) work\b/i,
-  /\bstill (fail|failing|broken|not working|wrong|the same)\b/i,
-  /\b(that'?s|this is|it'?s) (wrong|broken|incorrect)\b/i,
-  /\b(try again|redo|revert|undo|roll ?back)\b/i,
-]
-
-export function looksLikeRework(prompt) {
-  if (typeof prompt !== 'string' || !prompt) return false
-  const head = prompt.slice(0, 2000)
-  return REWORK.some(re => re.test(head))
 }
 
 // 0..1 for one closed turn; null when there is no signal at all. A vote overrides the rest.
