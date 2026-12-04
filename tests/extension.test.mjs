@@ -188,9 +188,9 @@ test('thresholds file: validated, merged with other keys', () => {
 
 test('CSV export: one row per turn, quoted when needed, no commands', () => {
   const csv = lib.toCsv([{ dir: 'd', state: { cwd: 'C:\\a,b', log: [{ ts: 't1', struggled: true, reason: 'tool_error', streak: 1 }] } }])
-  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared,pause_min,group,plan,missing_reads\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,,,"C:\\a,b",,\n')
-  const tagged = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't2', struggled: false, reason: null, streak: 0, tests: 'green', kind: 'cli', session: 'ab12', agent: 'reviewer', episode: 'gap', cleared: 'tool_error', pause: 149, plan: 'current-plan.md', missingReads: 2 }] } }])
-  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error,149,d,current-plan.md,2')
+  assert.equal(csv, 'project,timestamp,struggled,reason,streak,tests,rework,reedits,vote,quality,kind,session,agent,episode,cleared,pause_min,group,plan,missing_reads,files,denied\n"C:\\a,b",t1,true,tool_error,1,,,,,,,,,,,,"C:\\a,b",,,,\n')
+  const tagged = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't2', struggled: false, reason: null, streak: 0, tests: 'green', kind: 'cli', session: 'ab12', agent: 'reviewer', episode: 'gap', cleared: 'tool_error', pause: 149, plan: 'current-plan.md', missingReads: 2, files: 3, denied: 1 }] } }])
+  assert.equal(tagged.split('\n')[1], 'd,t2,false,,0,green,,,,1,CLI,ab12,reviewer,gap,tool_error,149,d,current-plan.md,2,3,1')
   const agent = lib.toCsv([{ dir: 'd', state: { log: [{ ts: 't3', struggled: false, streak: 0, kind: 'agent' }] } }])
   assert.equal(agent.split('\n')[1].split(',')[10], 'Agent')
   // The first ten columns keep their position: old exports and new ones line up.
@@ -475,5 +475,5 @@ test('CSV group: a queue worktree is grouped with its project', () => {
   assert.equal(lib.projectGroup(linked), main)
   assert.equal(lib.projectGroup(join(base, 'lonely-agent')), join(base, 'lonely-agent'), 'no project next to it: its own group')
   const csv = lib.toCsv([{ dir: 'x', state: { cwd: sibling, log: [{ ts: 't', struggled: false, streak: 0 }] } }])
-  assert.equal(csv.trim().split('\n')[1].split(',').at(-3), main)
+  assert.equal(csv.trim().split('\n')[1].split(',').at(-5), main)
 })
