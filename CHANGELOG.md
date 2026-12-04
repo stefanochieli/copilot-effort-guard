@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.4] — 2026-12-04
+
+### Correzioni
+
+- rework from files and results only, session on gap rows, turn closed at sessionEnd (#104)
+
 ## [0.20.3] — 2026-12-04
 
 ### Correzioni
