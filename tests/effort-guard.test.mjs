@@ -1141,7 +1141,6 @@ test('A2: the agent and plan come from chain-logs/sessione-corrente.json when th
   assert.match(readFileSync(join(home, 'st', 'events.log'), 'utf8'), / agent=cli-regression-validator chainEnv=no chainFile=yes cwd=/)
 })
 
-<<<<<<< HEAD
 test('B2/B3: rework comes from files and results, never from the prompt text', () => {
   const red = { toolName: 'powershell', toolArgs: { command: 'mvn test' }, toolResult: { resultType: 'success', textResultForLlm: '[ERROR] Tests run: 3, Failures: 1\n[ERROR] BUILD FAILURE' } }
   const fail = { toolName: 'powershell', toolArgs: { command: 'node build.mjs' }, toolResult: { resultType: 'success', textResultForLlm: 'boom\n<exited with exit code 2>' } }
@@ -1189,26 +1188,6 @@ test('B2/B3: rework comes from files and results, never from the prompt text', (
   w = tool2(w, edit2('src/A.java'))
   w = prompt2(w, 'next0003', 'go')
   assert.equal(w.log.some(e => e.rework), false)
-=======
-test('B2: a prompt written by the launcher never marks rework; "sistema" as a noun is not a request', () => {
-  const env = { CHAIN_AGENT: 'cli-implementation' }
-  let s = { ...emptyState(), started: true }
-  s = prompt2(s, '25571a04', 'implementa il task', { env })
-  s = prompt2(s, '25571a04', 'Se i test falliscono correggi e riprova. Non funziona? Rifai.', { env })
-  s = prompt2(s, 'next0001', 'go', { env })
-  assert.equal(s.log.at(-2).rework, undefined, 'queue prompt of the same session')
-  assert.equal(looksLikeRework('aggiorna il sistema di login'), false)
-  assert.equal(looksLikeRework('Sistema il test che fallisce'), true)
-  assert.equal(looksLikeRework('ok. sistema anche il mapper'), true)
-  // A person in a session still marks it, and the run tells which turn it marked.
-  let t = { ...emptyState(), started: true }
-  t = prompt2(t, 'solo0001', 'aggiungi il mapper')
-  const r = runHook('prompt', { prompt: 'non funziona, correggi' }, t, 3, new Date(), 8, 'cli', { session: { id: 'solo0001', source: 'cli' }, env: {} })
-  assert.equal(r.reworkOf.session, 'solo0001')
-  // An entry without a session (older data) is never marked by a known session.
-  const legacy = { ...emptyState(), started: true, log: [{ ts: 't0', struggled: false, streak: 0, kind: 'cli' }] }
-  assert.equal(prompt2(legacy, 'abc12345', 'rifai').log.find(e => e.ts === 't0').rework, undefined)
->>>>>>> origin/claude/project-thread-gp8lcz
 })
 
 test('C2: files outside the project (Copilot session files) and shell input are not edits; old session-less entries are not compared', () => {
@@ -1244,11 +1223,7 @@ test('D2: the test result is read from the text, also through read_powershell an
   assert.equal(testVerdict('BUILD SUCCESSFUL in 4s'), 'green')
   assert.equal(testVerdict('nothing here'), null)
   for (const c of ['.\\mvnw.cmd test', 'C:\\tools\\maven\\bin\\mvn.cmd -q test', 'cmd /c "mvn test"', '& "mvn" test -Dtest=X']) assert.equal(isTestCmd(c), true, c)
-<<<<<<< HEAD
   assert.equal(printsTestRun('.\\scripts\\run-tests.ps1', '[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS'), true)
-=======
-  assert.equal(printsTestRun('.\\scripts\\run-tests.ps1', 'Tests run: 3, Failures: 0\nBUILD SUCCESS'), true)
->>>>>>> origin/claude/project-thread-gp8lcz
   assert.equal(printsTestRun('Get-Content target\\build.log', 'Tests run: 3, Failures: 1\nBUILD FAILURE'), false)
   assert.equal(stillRunning('Command still running after 30 seconds. Use read_powershell with shellId 7'), true)
 
@@ -1318,7 +1293,6 @@ test('F2: one closed turn is one log row (and one CSV row); the open turn is not
   for (let i = 0; i < 9; i++) s = runHook('prompt', { prompt: `p${i}` }, s, 3, new Date(), 8, 'agent', { session: { id: '1c14d672', source: 'copilot@vscode' }, env: {} }).state
   assert.equal(s.log.filter(e => e.kind === 'agent' && e.session === '1c14d672').length, 8, '9 prompts: 8 closed turns, the 9th is still open')
 })
-<<<<<<< HEAD
 
 // --- Field check of 2026-12-04 (points B, D2, G, H, I) ---------------------------------
 test('D2b: planner scripts that only quote the runners in their output are not test runs', () => {
@@ -1397,5 +1371,3 @@ test('H: sessionEnd closes the ending session\'s turn at once; the next prompt d
   const state = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8'))
   assert.equal(state.log.at(-1).session, '84af6645')
 })
-=======
->>>>>>> origin/claude/project-thread-gp8lcz
