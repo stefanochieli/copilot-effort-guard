@@ -101,6 +101,11 @@ test('resetProject clears streaks and keeps the history', () => {
   assert.equal(next.turn.struggled, false)
   assert.equal(next.log.length, 1)
   assert.equal(next.cwd, '/p')
+  // G: the open turn keeps its session (the row it becomes names it) and is marked ended.
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ log: [], turn: { struggled: true, session: 's1', agent: 'planner' }, lanes: { agent: { turn: { session: 'a1' } } } }))
+  const kept = lib.resetProject(dir)
+  assert.deepEqual([kept.turn.session, kept.turn.agent, kept.turn.struggled, kept.turn.ended], ['s1', 'planner', false, true])
+  assert.equal(kept.lanes.agent.turn.session, 'a1')
 })
 
 import { readFileSync, statSync, utimesSync, readdirSync } from 'node:fs'

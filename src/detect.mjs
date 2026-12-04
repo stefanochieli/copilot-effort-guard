@@ -112,13 +112,19 @@ export function testVerdict(text) {
 }
 
 // Output of a Maven/Gradle run printed by a command that is not itself a runner (a
-// script, `powershell -File test.ps1`): both the test counts and the build verdict.
-// Commands that only show a file (cat, Get-Content, grep...) never count.
+// script, `powershell -File test.ps1`). Only the lines as the runners print them, at the
+// start of a line: Maven's "[INFO] Tests run: N, Failures: F, Errors: E, Skipped: S" plus
+// "[INFO] BUILD SUCCESS|FAILURE", or Gradle's "BUILD SUCCESSFUL|FAILED in 4s". A plan or
+// a report that quotes those words in a sentence or a list (validate-plan, anchors) does
+// not count, nor does a command that only shows a file (cat, Get-Content, grep...).
 const SHOW_FILE = /^\s*(?:cat|type|more|less|head|tail|gc|get-content|select-string|sls|grep|rg|findstr)\b/i
+const MAVEN_RUN = /^(?:\[(?:INFO|ERROR|WARNING)\] )?Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+/m
+const MAVEN_BUILD = /^(?:\[(?:INFO|ERROR)\] )?BUILD (?:SUCCESS|FAILURE)\s*$/m
+const GRADLE_BUILD = /^BUILD (?:SUCCESSFUL|FAILED) in \d/m
 export function printsTestRun(command, text) {
   if (SHOW_FILE.test(String(command ?? ''))) return false
   const tail = String(text ?? '').slice(-MAX_TEXT)
-  return /\bTests run:\s*\d+,\s*Failures:/.test(tail) && /\bBUILD (?:SUCCESS(?:FUL)?|FAILURE|FAILED)\b/.test(tail)
+  return (MAVEN_RUN.test(tail) && MAVEN_BUILD.test(tail)) || (GRADLE_BUILD.test(tail) && /\btests? completed\b|\bTest.*(?:PASSED|FAILED)\b/.test(tail))
 }
 
 // A long command that the shell tool left running in the background: its output and

@@ -19,7 +19,7 @@ import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignores
 import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead, isDenied } from './benign.mjs'
 import { formatDoctor, renderBar } from './report.mjs'
 import { redact, clip } from './redact.mjs'
-import { isEditTool, editedFiles, looksLikeRework, qualitySummary } from './quality.mjs'
+import { isEditTool, editedFiles, qualitySummary } from './quality.mjs'
 import { suggestRerun } from './rerun.mjs'
 
 const DEFAULT_THRESHOLD = 3
@@ -197,17 +197,23 @@ export function emptyState() {
 
 // Starts the evaluation again (after changing model or thinking effort): clears the
 // streaks and the pending turn, keeps the history of past turns.
+// Who runs the open turn: kept by a reset, so the row it becomes still names its session.
+const TURN_IDENTITY = ['session', 'agent', 'plan', 'episode']
+export function turnIdentity(turn) {
+  return Object.fromEntries(TURN_IDENTITY.filter(k => turn?.[k] !== undefined && turn?.[k] !== null).map(k => [k, turn[k]]))
+}
+
 export function resetState(state, now = new Date()) {
   return {
     ...state,
-    turn: { struggled: false, reason: null, command: null },
+    turn: { struggled: false, reason: null, command: null, ...turnIdentity(state.turn), ended: true },
     streak: 0,
     calm: 0,
     pendingWarning: null,
     pendingRerun: null,
     started: true,
     resetAt: now.toISOString(),
-    ...(state.lanes ? { lanes: Object.fromEntries(Object.entries(state.lanes).map(([k, v]) => [k, { ...v, turn: { struggled: false, reason: null, command: null }, streak: 0, calm: 0, pendingWarning: null, pendingRerun: null, started: true }])) } : {}),
+    ...(state.lanes ? { lanes: Object.fromEntries(Object.entries(state.lanes).map(([k, v]) => [k, { ...v, turn: { struggled: false, reason: null, command: null, ...turnIdentity(v?.turn), ended: true }, streak: 0, calm: 0, pendingWarning: null, pendingRerun: null, started: true }])) } : {}),
   }
 }
 
@@ -314,7 +320,7 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
-const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit']
+const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia']
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -404,6 +410,7 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     // The text's own verdict (BUILD SUCCESS / Tests run: 3, Failures: 3) wins over the
     // exit code, which a pipe (`| Select-String`) can hide or change.
     quality.tests = green ? 'green' : 'red'
+    quality.testsVia = isTestCommand(command) ? 'command' : 'output'
     // Test/build runs in this turn: the cloud agent has a single turn per job, so its
     // struggle is measured on red runs in a row inside the turn (see cloudWarning).
     const reds = quality.tests === 'red' ? (state.turn.reds ?? 0) + 1 : 0
@@ -414,6 +421,9 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     const rerun = reds ? suggestRerun(command, text, { shell: reading ? tool.replace(/^\w+?_/, '') : tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
+  // Files written before a failing shell command: written again later, they are a fix
+  // of the agent's own work (rework). A failed edit call is not such an error.
+  if (reason && isShell && state.turn.files?.length) quality.redFiles = [...new Set([...(quality.redFiles ?? state.turn.redFiles ?? []), ...state.turn.files])].slice(0, 200)
   const counters = Object.fromEntries(TURN_KEYS.filter(k => state.turn[k] !== undefined && k !== 'finalExit').map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...shellTrack, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
@@ -461,6 +471,14 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if ((state.log.length === 0 || state.fresh) && !state.turn.struggled && state.streak === 0 && !state.started) {
     return { state: { ...state, started: true }, warning: null, notice: null }
   }
+  // Nothing to log: the turn was already closed at the end of its session (sessionEnd) or
+  // cleared by a reset, and no session or tool event came since. Logging it would add a
+  // row with no session.
+  const t0 = state.turn
+  const active = t0.session || t0.files?.length || t0.runs || t0.struggled || t0.denied || t0.missingReads
+  if (!active && t0.ended) {
+    return { state: { ...state, started: true, turn: { struggled: false, reason: null, command: null } }, warning: null, notice: null }
+  }
   // The turn ended right after a failed exit, with no other attempt: the exit was the
   // result of a check (a validator, `validate-plan --strict`), not a struggle. The turn
   // is what it was before that command. EFFORT_GUARD_FINAL_EXIT=0 turns this off.
@@ -503,11 +521,30 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if (state.turn.agent) entry.agent = state.turn.agent
   if (state.turn.plan) entry.plan = state.turn.plan
   if (state.turn.missingReads) entry.missingReads = state.turn.missingReads
+  // A new episode (pause, other session): it starts with this turn.
+  if (state.turn.episode) entry.episode = state.turn.episode
   // Re-edits: files of earlier turns of the session edited again, plus files edited
   // again after a red test run inside this turn.
   const again = new Set([...reedits(files, state.recentFiles, turnSession), ...(state.turn.fixed ?? [])]).size
   if (again) entry.reedits = again
-  const recentFiles = files?.length ? [...(state.recentFiles ?? []), { s: turnSession, f: files }].slice(-RECENT_TURNS) : (state.recentFiles ?? []).slice(-RECENT_TURNS)
+  // Rework: the same file written again after a red test or a failed command, by the
+  // same session. Inside the turn it marks this turn; when the earlier turn ended red or
+  // struggling and this turn writes one of its files again, it marks that turn. What
+  // the next prompt says is not read: only files and results count.
+  let log = state.log
+  let reworkOf = null
+  if (state.turn.fixed?.length) entry.rework = true
+  const prev = files?.length ? (state.recentFiles ?? []).findLast(r => !Array.isArray(r) && (r?.s ?? null) === turnSession) : null
+  if (prev?.bad && prev.ts && prev.f?.some(f => files.includes(f))) {
+    const i = log.findLastIndex(e => e.ts === prev.ts && (e.session ?? null) === turnSession)
+    if (i >= 0) {
+      log = [...log]
+      log[i] = { ...log[i], rework: true }
+      reworkOf = { session: turnSession, ts: prev.ts }
+    }
+  }
+  const bad = struggled || tests === 'red'
+  const recentFiles = files?.length ? [...(state.recentFiles ?? []), { s: turnSession, f: files, ts: entry.ts, ...(bad ? { bad: true } : {}) }].slice(-RECENT_TURNS) : (state.recentFiles ?? []).slice(-RECENT_TURNS)
   // Two steps: first more thinking, then (if the streak keeps growing) a stronger model.
   const where = `${streak} struggling turns in a row (failed commands/tests)${command ? `, last: ${command.slice(0, 60)}` : ''}.`
   const warning =
@@ -523,7 +560,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
       turn: { struggled: false, reason: null, command: null },
       streak,
       calm,
-      log: [...state.log, entry].slice(-LOG_LIMIT),
+      log: [...log, entry].slice(-LOG_LIMIT),
       pendingWarning: warning,
       // Handed to the model with the warning: the last red run's narrower command.
       pendingRerun: warning ? (state.turn.rerun ?? null) : null,
@@ -532,6 +569,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
     warning,
     notice,
     logged: true,
+    reworkOf,
   }
 }
 
@@ -981,6 +1019,21 @@ function progressLine(message) {
 }
 
 export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env, chain = null, cwd = null } = {}) {
+  if (event === 'end' && !cloud) {
+    // The session is over: its open turn becomes a row now, not at the next prompt in
+    // this folder (the last agent of a queue may have none for hours). Only the turn of
+    // that session; the next prompt then finds it closed and logs nothing twice.
+    const sid = session?.id && session.id !== '-' ? session.id : null
+    const t = state.turn ?? {}
+    const active = t.session || t.files?.length || t.runs || t.struggled || t.denied || t.missingReads
+    if (!active || t.ended || (sid && t.session && t.session !== sid)) return { state, stderr: null, stdout: null }
+    const closed = closeTurn(state, threshold, now, calmThreshold)
+    let next = { ...closed.state, turn: { struggled: false, reason: null, command: null, ended: true } }
+    if (closed.logged && lane) next = { ...next, log: [...next.log.slice(0, -1), { ...next.log.at(-1), kind: lane }] }
+    if (state.sessionId) next = { ...next, sessionId: state.sessionId }
+    if (state.lastPromptKey) next = { ...next, lastPromptKey: state.lastPromptKey }
+    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null, closedAtEnd: Boolean(closed.logged) }
+  }
   if (event === 'stop' || event === 'end') {
     // Only the cloud agent gets a report: there the session log is the only place to see it.
     return { state, stderr: null, stdout: null, progress: cloud ? progressLine(cloudReport(state)) : null }
@@ -997,41 +1050,27 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     // Not `log.length` grew: a full log (LOG_LIMIT) keeps its length when a turn is added.
     // The closed entry already carries the session and agent that ran it (closeTurn);
     // here only the lane and the episode.
-    if (closed.logged) {
-      const tags = { ...(lane ? { kind: lane } : {}), ...(state.episode ? { episode: state.episode } : {}) }
-      if (Object.keys(tags).length) next = { ...next, log: [...next.log.slice(0, -1), { ...next.log.at(-1), ...tags }] }
-    }
+    if (closed.logged && lane) next = { ...next, log: [...next.log.slice(0, -1), { ...next.log.at(-1), kind: lane }] }
     // The turn that starts now remembers who runs it.
     const sessionId = session?.id && session.id !== '-' ? session.id : null
     // Payload, then the launcher's environment, then its file (chain-logs/sessione-corrente.json).
     const agent = agentOf(payload) ?? agentFromEnv(env) ?? chain?.agent ?? null
     const plan = planFromEnv(env) ?? chain?.plan ?? null
-    // A prompt written by a launcher (run-chain) is the next step of a script, never a
-    // person reacting to the result: it marks no rework, whatever words it contains.
-    const launched = Boolean(agentFromEnv(env) || planFromEnv(env) || chain?.agent || chain?.plan)
-    if (sessionId || agent || plan) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}) } }
+    // A pause or a new session before this prompt: the episode starts with this turn, so
+    // the row that says `gap` is the one that came after the pause, with its session.
+    const episode = state.episode ?? null
+    if (sessionId || agent || plan || episode) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}), ...(episode ? { episode } : {}) } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
-    // A prompt asking to fix or redo marks the turn it reacts to: the last one closed
-    // in the same lane (Chat and CLI turns interleave in the shared log) and, when both
-    // are known, in the same session: the prompt of the next agent of a queue is not a
-    // reaction to the previous agent's work.
-    let reworkOf = null
-    if (closed.logged && !launched && looksLikeRework(pick(payload, 'prompt', 'user_prompt', 'userPrompt'))) {
-      // With a known session only a turn of that same session: an entry without a
-      // session may be another agent's.
-      const i = next.log.findLastIndex(e => (!lane || !e.kind || e.kind === lane) && (sessionId ? e.session === sessionId : true))
-      if (i >= 0) {
-        const log = [...next.log]
-        log[i] = { ...log[i], rework: true }
-        next = { ...next, log }
-        reworkOf = { session: log[i].session ?? '-', ts: log[i].ts }
-      }
-    }
-    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf }
+    // Rework is decided by closeTurn from files and results, never from the prompt text.
+    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null }
   }
 
   if (event === 'tool' || event === 'failure') {
     let next = onTool(state, payload, { failed: event === 'failure', rules, cwd })
+    // A turn with no prompt of its own (after a reset, or a session whose prompt hook did
+    // not run) still says whose work it is: the session of its first tool event.
+    const sid = session?.id && session.id !== '-' ? session.id : null
+    if (sid && !next.turn.session) next = { ...next, turn: { ...next.turn, session: sid } }
     // The prompt hook cannot inject context in every host, so the warning that
     // the prompt hook produced is handed over on the first tool event instead.
     if (next.pendingWarning) {
@@ -1267,8 +1306,9 @@ function main() {
   }
   debugDump(event, payload, input)
   const cloud = isCloud()
-  // agentStop / sessionEnd are registered for the cloud agent only; elsewhere they are a no-op.
-  if ((event === 'stop' || event === 'end') && !cloud) {
+  // agentStop reports to the cloud agent only; elsewhere it is a no-op. sessionEnd also
+  // closes the open turn of the session that ended (see run).
+  if (event === 'stop' && !cloud) {
     return
   }
   // A repository copy (.effort-guard-hooks/) exists for the cloud agent; on a machine that
@@ -1308,13 +1348,19 @@ function main() {
     result.state = { ...mergeLane(before, lane, result.state, now), cwd: activeCwd, updated: new Date().toISOString(), threshold, calmThreshold, session, sessions: touchSession(before.sessions, session), resetAt: before.resetAt }
     save(path, result.state)
     logEvent(event, payload, result.state, new Date(), chain)
-    // Which turn a prompt marked as rework, and from which session: no prompt text.
+    // Why a turn has a test result: the command was a runner, or its output printed a
+    // Maven/Gradle summary. Redacted and clipped command, never the output.
+    const turnAfter = result.state.lanes?.[lane]?.turn ?? result.state.turn
+    if ((event === 'tool' || event === 'failure') && (turnAfter?.runs ?? 0) > (start.turn?.runs ?? 0)) {
+      appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} TESTS ${turnAfter.tests} via=${turnAfter.testsVia ?? '?'} session=${session.id} cmd=${clip(redact(readTool(payload).command || turnAfter.lastShell || ''), 80).replace(/\s+/g, ' ')}\n`)
+    }
+    // Which turn was marked as rework (a file written again after a red run), and by which session.
     if (result.reworkOf) {
       appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} REWORK turn=${result.reworkOf.ts} session=${result.reworkOf.session} by=${session.id}\n`)
     }
     // The warning is logged once, when the prompt hook produces it; the copy handed
     // over on a tool event is the same message.
-    if (result.stderr && event === 'prompt') {
+    if (result.stderr && (event === 'prompt' || result.closedAtEnd)) {
       appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} WARNING ${result.stderr}\n`)
     }
 

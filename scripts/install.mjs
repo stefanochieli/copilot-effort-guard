@@ -81,9 +81,10 @@ const config = {
     postToolUse: hook('tool'),
     postToolUseFailure: hook('failure'),
     errorOccurred: hook('failure'),
-    // Copilot cloud agent reads only the repository's .github/hooks (and only `bash`):
-    // these two print a one-line report in its session log, and do nothing elsewhere.
-    ...(user ? {} : { agentStop: hook('stop'), sessionEnd: hook('end') }),
+    // sessionEnd closes the session's open turn, so the last agent of a queue gets its
+    // row at once. Copilot cloud agent reads only the repository's .github/hooks (and
+    // only `bash`): there agentStop and sessionEnd also print a one-line report.
+    ...(user ? { sessionEnd: hook('end') } : { agentStop: hook('stop'), sessionEnd: hook('end') }),
   },
 }
 writeFileSync(join(hooksDir, 'effort-guard.json'), JSON.stringify(config, null, 2) + '\n')

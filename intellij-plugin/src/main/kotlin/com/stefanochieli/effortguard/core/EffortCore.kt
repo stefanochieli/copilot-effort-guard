@@ -247,9 +247,19 @@ object EffortCore {
             .maxByOrNull { it.state.updated ?: "" }
 
     /** Starts the evaluation again (after changing model or thinking effort); keeps the history. */
+    // The open turn keeps who runs it (session, agent, plan, episode), so the row it becomes
+    // still names its session; `ended`: with no new event the hooks log no row for it.
+    private fun resetTurn(turn: Any?): Map<String, Any?> {
+        val out = linkedMapOf<String, Any?>("struggled" to false, "reason" to null, "command" to null)
+        val old = turn as? Map<*, *>
+        for (k in listOf("session", "agent", "plan", "episode")) old?.get(k)?.let { out[k] = it }
+        out["ended"] = true
+        return out
+    }
+
     fun resetRaw(raw: Map<String, Any?>, now: Instant = Instant.now()): Map<String, Any?> {
         val next = LinkedHashMap(raw)
-        next["turn"] = linkedMapOf<String, Any?>("struggled" to false, "reason" to null, "command" to null)
+        next["turn"] = resetTurn(raw["turn"])
         next["streak"] = 0
         next["calm"] = 0
         next["pendingWarning"] = null
@@ -261,7 +271,7 @@ object EffortCore {
             next["lanes"] = lanes.entries.associate { (k, v) ->
                 val lane = LinkedHashMap<String, Any?>()
                 (v as? Map<*, *>)?.forEach { (lk, lv) -> lane[lk.toString()] = lv }
-                lane["turn"] = linkedMapOf<String, Any?>("struggled" to false, "reason" to null, "command" to null)
+                lane["turn"] = resetTurn((v as? Map<*, *>)?.get("turn"))
                 lane["streak"] = 0
                 lane["calm"] = 0
                 lane["pendingWarning"] = null
