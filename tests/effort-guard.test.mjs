@@ -474,14 +474,7 @@ test('per-project thresholds come from .effort-guard.json in the folder or a par
   assert.deepEqual(projectConfig(root), {})
 })
 
-import { looksLikeRework, isEditTool, editedFiles } from '../src/quality.mjs'
-
-test('rework prompts in Italian and English, not ordinary requests', () => {
-  for (const p of ['non funziona ancora', 'è sbagliato, rifai', "it doesn't work", 'still failing', 'revert that', 'ancora errore nel build'])
-    assert.equal(looksLikeRework(p), true, p)
-  for (const p of ['aggiungi la gestione degli errori', 'add a test for the parser', 'spiega questo codice', '', undefined])
-    assert.equal(looksLikeRework(p), false, String(p))
-})
+import { isEditTool, editedFiles } from '../src/quality.mjs'
 
 test('apply_patch string args: edited files come from the patch headers', () => {
   const patch = '*** Begin Patch\n*** Update File: src/A.js\n@@\n-a\n+b\n*** Add File: src/New.js\n+x\n*** End Patch'
@@ -509,9 +502,15 @@ test('quality signals: last test outcome, re-edited files, rework on the closed 
   assert.equal(s.log.at(-1).struggled, false, 'red then green')
   assert.equal(s.log.at(-1).reedits, undefined)
   s = run('tool', edit('a.js'), s, 3).state
+  s = run('tool', red, s, 3).state
   s = run('prompt', { prompt: 'non funziona, rifai' }, s, 3).state
   assert.equal(s.log.at(-1).reedits, 1)
-  assert.equal(s.log.at(-1).rework, true)
+  assert.equal(s.log.at(-1).rework, undefined, 'the prompt text alone marks nothing')
+  // The next turn writes a.js again after that red turn: the red turn needed rework.
+  s = run('tool', edit('a.js'), s, 3).state
+  s = run('prompt', { prompt: 'ok' }, s, 3).state
+  assert.equal(s.log.at(-2).rework, true)
+  assert.equal(s.log.at(-1).rework, undefined)
   assert.equal(JSON.stringify(s).includes('a.js'), false, 'paths are not stored')
   assert.match(summary(s), /Result quality \d+%/)
 })
@@ -563,15 +562,10 @@ test('a state written before lanes goes to the first lane; reset clears every la
   assert.equal(laneOf('cli@vscode'), 'cli')
 })
 
-test('a new lane does not log an empty turn on its first prompt; rework marks the same lane', () => {
-  let s = { ...emptyState(), log: [{ ts: 'a', struggled: false, streak: 0, kind: 'cli' }], started: true }
+test('a new lane does not log an empty turn on its first prompt', () => {
+  const s = { ...emptyState(), log: [{ ts: 'a', struggled: false, streak: 0, kind: 'cli' }], started: true }
   const chat = run('prompt', { prompt: 'start' }, laneView({ ...s, lanes: { cli: { streak: 0 } } }, 'chat'), 3, new Date(), 8, 'chat')
   assert.equal(chat.state.log.length, 1)
-  s = { ...emptyState(), log: [{ ts: 'a', struggled: false, streak: 0, kind: 'chat' }, { ts: 'b', struggled: false, streak: 0, kind: 'cli' }], started: true }
-  const r = run('prompt', { prompt: 'non funziona, rifai' }, { ...s, fresh: undefined }, 3, new Date(), 8, 'chat')
-  const chatEntries = r.state.log.filter(e => e.kind === 'chat')
-  assert.equal(chatEntries.at(-1).rework, true)
-  assert.equal(r.state.log.find(e => e.ts === 'b').rework, undefined)
 })
 
 import { newEpisode, agentOf, run as runHook } from '../src/effort-guard.mjs'
@@ -590,11 +584,14 @@ test('a pause longer than gapMinutes starts a new episode: the streak restarts f
   assert.equal(newEpisode(view, { last: '2026-11-13T08:50:00Z', now, gapMinutes: 30 }).streak, 2)
   assert.equal(newEpisode(view, { last: '2026-11-12T09:57:00Z', now, gapMinutes: 0 }).streak, 2, '0 turns it off')
   assert.equal(newEpisode(view, { last: undefined, now }).streak, 2)
-  // The turn closed after the pause is the first of the new episode.
-  const closed = runHook('prompt', { prompt: 'next' }, { ...after, turn: { struggled: true, reason: 'tool_error', command: 'x' } }, 3, now, 8, 'cli')
+  // The streak restarts before the turn left open across the pause is closed; the
+  // `gap` mark goes on the turn that starts after the pause, with its session.
+  const closed = runHook('prompt', { prompt: 'next' }, { ...after, turn: { struggled: true, reason: 'tool_error', command: 'x', session: 'old00001' } }, 3, now, 8, 'cli', { session: { id: 'new00001', source: 'cli' } })
   assert.equal(closed.state.log.at(-1).streak, 1)
-  assert.equal(closed.state.log.at(-1).episode, 'gap')
+  assert.equal(closed.state.log.at(-1).episode, undefined)
   assert.equal(closed.stderr, null)
+  const next = runHook('prompt', { prompt: 'again' }, closed.state, 3, now, 8, 'cli', { session: { id: 'new00001', source: 'cli' } })
+  assert.deepEqual([next.state.log.at(-1).episode, next.state.log.at(-1).session], ['gap', 'new00001'])
 })
 
 test('a session change resets the streak only when resetOnSessionChange is on', () => {
@@ -707,10 +704,11 @@ test('queue: each agent keeps its own row, rework and re-edits never cross sessi
   assert.equal(impl.tests, 'green', 'the green tests stay on the implementation row')
   assert.equal(valid.reedits, undefined)
   assert.equal(valid.tests, undefined)
-  // In one session a follow-up asking to fix it is still rework, and the same file is a re-edit.
+  // In one session the same file written again after a red turn is rework of that turn.
   let t = { ...emptyState(), started: true }
   t = prompt(t, 'solo0001', 'aggiungi il mapper')
   t = tool(t, edit('src/A.java'))
+  t = tool(t, { ...green, toolResult: { resultType: 'success', textResultForLlm: '[ERROR] Tests run: 2, Failures: 1\n[ERROR] BUILD FAILURE' } })
   t = prompt(t, 'solo0001', 'non funziona, correggi')
   t = tool(t, edit('src/A.java'))
   t = prompt(t, 'solo0001', 'ok grazie')
@@ -723,7 +721,7 @@ import { sameFile } from '../src/effort-guard.mjs'
 import { exitCodeOf as exitCodeFrom } from '../src/detect.mjs'
 import { symlinkSync, readdirSync } from 'node:fs'
 
-test('a full log (500 turns) still tags the new turn with lane, session and rework', () => {
+test('a full log (500 turns) still tags the new turn with lane and session', () => {
   let s = { ...emptyState(), started: true }
   for (let i = 0; i < 503; i++) {
     s = runHook('prompt', { sessionId: 'a', timestamp: i, prompt: i === 502 ? 'non funziona, riprova' : 'next' }, s, 3, new Date(), 8, 'cli', { session: { id: 'abc', source: 'cli' } }).state
@@ -731,7 +729,6 @@ test('a full log (500 turns) still tags the new turn with lane, session and rewo
   assert.equal(s.log.length, 500)
   assert.equal(s.log.at(-1).kind, 'cli')
   assert.equal(s.log.at(-1).session, 'abc')
-  assert.equal(s.log.at(-1).rework, true)
 })
 
 test('the first prompt of a lane closes no turn, so a rework prompt marks nothing', () => {
@@ -1144,24 +1141,53 @@ test('A2: the agent and plan come from chain-logs/sessione-corrente.json when th
   assert.match(readFileSync(join(home, 'st', 'events.log'), 'utf8'), / agent=cli-regression-validator chainEnv=no chainFile=yes cwd=/)
 })
 
-test('B2: a prompt written by the launcher never marks rework; "sistema" as a noun is not a request', () => {
-  const env = { CHAIN_AGENT: 'cli-implementation' }
+test('B2/B3: rework comes from files and results, never from the prompt text', () => {
+  const red = { toolName: 'powershell', toolArgs: { command: 'mvn test' }, toolResult: { resultType: 'success', textResultForLlm: '[ERROR] Tests run: 3, Failures: 1\n[ERROR] BUILD FAILURE' } }
+  const fail = { toolName: 'powershell', toolArgs: { command: 'node build.mjs' }, toolResult: { resultType: 'success', textResultForLlm: 'boom\n<exited with exit code 2>' } }
+  // 17ee29d3: planner triage, no file written, then a prompt full of rework words.
   let s = { ...emptyState(), started: true }
-  s = prompt2(s, '25571a04', 'implementa il task', { env })
-  s = prompt2(s, '25571a04', 'Se i test falliscono correggi e riprova. Non funziona? Rifai.', { env })
-  s = prompt2(s, 'next0001', 'go', { env })
-  assert.equal(s.log.at(-2).rework, undefined, 'queue prompt of the same session')
-  assert.equal(looksLikeRework('aggiorna il sistema di login'), false)
-  assert.equal(looksLikeRework('Sistema il test che fallisce'), true)
-  assert.equal(looksLikeRework('ok. sistema anche il mapper'), true)
-  // A person in a session still marks it, and the run tells which turn it marked.
+  s = prompt2(s, '17ee29d3', 'fai il triage del piano')
+  s = tool2(s, { toolName: 'view', toolArgs: { path: 'plan.md' }, toolResult: { resultType: 'success', textResultForLlm: 'x' } })
+  s = tool2(s, { toolName: 'update_todo', toolArgs: { todos: '- [x] a' }, toolResult: { resultType: 'success', textResultForLlm: 'ok' } })
+  s = prompt2(s, '17ee29d3', 'non funziona, correggi e rifai il piano')
+  s = prompt2(s, 'next0001', 'go')
+  assert.equal(s.log.some(e => e.rework), false)
+  // Same file written again inside the turn after a failed command: rework of this turn.
   let t = { ...emptyState(), started: true }
-  t = prompt2(t, 'solo0001', 'aggiungi il mapper')
-  const r = runHook('prompt', { prompt: 'non funziona, correggi' }, t, 3, new Date(), 8, 'cli', { session: { id: 'solo0001', source: 'cli' }, env: {} })
+  t = prompt2(t, 'impl0001', 'implementa')
+  t = tool2(t, edit2('src/A.java'))
+  t = tool2(t, fail)
+  t = tool2(t, edit2('src/A.java'))
+  t = prompt2(t, 'next0001', 'go')
+  assert.deepEqual([t.log.at(-1).rework, t.log.at(-1).reedits], [true, 1])
+  // A different file after the error is not rework.
+  let u = { ...emptyState(), started: true }
+  u = prompt2(u, 'impl0002', 'implementa')
+  u = tool2(u, edit2('src/A.java'))
+  u = tool2(u, red)
+  u = tool2(u, edit2('src/B.java'))
+  u = prompt2(u, 'next0002', 'go')
+  assert.equal(u.log.at(-1).rework, undefined)
+  // Across turns: the next turn of the same session writes again a file of the red turn.
+  let v = { ...emptyState(), started: true }
+  v = prompt2(v, 'solo0001', 'aggiungi il mapper')
+  v = tool2(v, edit2('src/A.java'))
+  v = tool2(v, red)
+  v = prompt2(v, 'solo0001', 'continua')
+  v = tool2(v, edit2('src/A.java'))
+  const r = runHook('prompt', { prompt: 'ok' }, v, 3, new Date(), 8, 'cli', { session: { id: 'solo0001', source: 'cli' }, env: {} })
+  const [first, second] = r.state.log.slice(-2)
+  assert.deepEqual([first.rework, second.rework, second.reedits], [true, undefined, 1])
   assert.equal(r.reworkOf.session, 'solo0001')
-  // An entry without a session (older data) is never marked by a known session.
-  const legacy = { ...emptyState(), started: true, log: [{ ts: 't0', struggled: false, streak: 0, kind: 'cli' }] }
-  assert.equal(prompt2(legacy, 'abc12345', 'rifai').log.find(e => e.ts === 't0').rework, undefined)
+  // Another session writing the same file is not rework of it.
+  let w = { ...emptyState(), started: true }
+  w = prompt2(w, 'impl0003', 'implementa')
+  w = tool2(w, edit2('src/A.java'))
+  w = tool2(w, red)
+  w = prompt2(w, 'fix00003', 'sistema')
+  w = tool2(w, edit2('src/A.java'))
+  w = prompt2(w, 'next0003', 'go')
+  assert.equal(w.log.some(e => e.rework), false)
 })
 
 test('C2: files outside the project (Copilot session files) and shell input are not edits; old session-less entries are not compared', () => {
@@ -1197,7 +1223,7 @@ test('D2: the test result is read from the text, also through read_powershell an
   assert.equal(testVerdict('BUILD SUCCESSFUL in 4s'), 'green')
   assert.equal(testVerdict('nothing here'), null)
   for (const c of ['.\\mvnw.cmd test', 'C:\\tools\\maven\\bin\\mvn.cmd -q test', 'cmd /c "mvn test"', '& "mvn" test -Dtest=X']) assert.equal(isTestCmd(c), true, c)
-  assert.equal(printsTestRun('.\\scripts\\run-tests.ps1', 'Tests run: 3, Failures: 0\nBUILD SUCCESS'), true)
+  assert.equal(printsTestRun('.\\scripts\\run-tests.ps1', '[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS'), true)
   assert.equal(printsTestRun('Get-Content target\\build.log', 'Tests run: 3, Failures: 1\nBUILD FAILURE'), false)
   assert.equal(stillRunning('Command still running after 30 seconds. Use read_powershell with shellId 7'), true)
 
@@ -1266,4 +1292,82 @@ test('F2: one closed turn is one log row (and one CSV row); the open turn is not
   let s = { ...emptyState(), started: true }
   for (let i = 0; i < 9; i++) s = runHook('prompt', { prompt: `p${i}` }, s, 3, new Date(), 8, 'agent', { session: { id: '1c14d672', source: 'copilot@vscode' }, env: {} }).state
   assert.equal(s.log.filter(e => e.kind === 'agent' && e.session === '1c14d672').length, 8, '9 prompts: 8 closed turns, the 9th is still open')
+})
+
+// --- Field check of 2026-12-04 (points B, D2, G, H, I) ---------------------------------
+test('D2b: planner scripts that only quote the runners in their output are not test runs', () => {
+  const plan = 'Step 4: verify\n- Atteso: `[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0` e BUILD SUCCESS\nanchors ok: 12/12\n<exited with exit code 0>'
+  for (const command of ['node .github/scripts/validate-plan.mjs --strict', 'node C:\\repo\\.github\\scripts\\verify-plan-anchors.mjs']) {
+    assert.equal(isTestCmd(command), false, command)
+    assert.equal(printsTestRun(command, plan), false, command)
+    let s = { ...emptyState(), started: true }
+    s = prompt2(s, 'e9aa7947', 'controlla il piano')
+    s = tool2(s, { toolName: 'powershell', toolArgs: { command }, toolResult: { resultType: 'success', textResultForLlm: plan } })
+    s = prompt2(s, 'next0001', 'go')
+    assert.equal(s.log.at(-1).tests, undefined, command)
+  }
+  // Real Maven output through a script still counts, and says how it was recognised.
+  const out = '[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n[INFO] \n[INFO] BUILD SUCCESS\n'
+  let s = onTool(emptyState(), { toolName: 'powershell', toolArgs: { command: '.\\scripts\\verify.ps1' }, toolResult: { resultType: 'success', textResultForLlm: out } })
+  assert.deepEqual([s.turn.tests, s.turn.testsVia], ['green', 'output'])
+  s = onTool(emptyState(), { toolName: 'powershell', toolArgs: { command: 'mvn test' }, toolResult: { resultType: 'success', textResultForLlm: out } })
+  assert.equal(s.turn.testsVia, 'command')
+})
+
+test('G: the gap mark goes on the turn after the pause, with its session; tool events name a turn with no prompt; a reset keeps the session', () => {
+  const now = new Date('2026-12-04T09:19:15Z')
+  let s = { ...emptyState(), started: true }
+  s = runHook('prompt', { prompt: 'ieri' }, s, 3, new Date('2026-12-03T17:00:00Z'), 8, 'agent', { session: { id: '1c14d672', source: 'copilot@vscode' }, env: {} }).state
+  const paused = newEpisode(s, { last: '2026-12-03T17:05:00Z', now, gapMinutes: 30, sessionId: '17ee29d3' })
+  s = runHook('prompt', { prompt: 'oggi' }, paused, 3, now, 8, 'agent', { session: { id: '17ee29d3', source: 'copilot@vscode' }, env: {} }).state
+  s = runHook('prompt', { prompt: 'poi' }, s, 3, now, 8, 'agent', { session: { id: '17ee29d3', source: 'copilot@vscode' }, env: {} }).state
+  const [before, after] = s.log.slice(-2)
+  assert.deepEqual([before.session, before.episode], ['1c14d672', undefined])
+  assert.deepEqual([after.session, after.episode], ['17ee29d3', 'gap'])
+  // A turn that got no prompt (reset in between) takes the session of its first tool event.
+  let t = resetState({ ...emptyState(), started: true })
+  t = runHook('tool', edit2('src/A.java'), t, 3, now, 8, 'cli', { session: { id: '20584446', source: 'cli' }, env: {} }).state
+  t = prompt2(t, 'next0001', 'go')
+  assert.equal(t.log.at(-1).session, '20584446')
+  // A reset keeps the open turn's session; with no event after it, it logs no empty row.
+  let u = { ...emptyState(), started: true }
+  u = prompt2(u, 'abc12345', 'lavora')
+  u = resetState(u)
+  assert.equal(u.turn.session, 'abc12345')
+  const empty = closeTurn({ ...resetState({ ...emptyState(), started: true, log: [{ ts: 'x' }] }) }, 3)
+  assert.equal(empty.logged, undefined)
+  assert.equal(empty.state.log.length, 1)
+})
+
+test('H: sessionEnd closes the ending session\'s turn at once; the next prompt does not log it twice', () => {
+  let s = { ...emptyState(), started: true }
+  s = prompt2(s, '24cd9c78', 'valida', { env: { CHAIN_AGENT: 'cli-regression-validator' } })
+  s = prompt2(s, '84af6645', 'aggiorna il contesto', { env: { CHAIN_AGENT: 'cli-context-updater' } })
+  s = tool2(s, edit2('docs/context.md'))
+  // Another session ending does not close this turn.
+  assert.equal(runHook('end', {}, s, 3, new Date(), 8, 'cli', { session: { id: 'other001', source: 'cli' }, env: {} }).state.log.length, s.log.length)
+  const end = runHook('end', { reason: 'complete' }, s, 3, new Date(), 8, 'cli', { session: { id: '84af6645', source: 'cli' }, env: {} })
+  assert.equal(end.closedAtEnd, true)
+  const row = end.state.log.at(-1)
+  assert.deepEqual([row.session, row.agent, row.kind, row.files], ['84af6645', 'cli-context-updater', 'cli', 1])
+  // A second sessionEnd, then the next queue's first prompt: no extra row.
+  const again = runHook('end', {}, end.state, 3, new Date(), 8, 'cli', { session: { id: '84af6645', source: 'cli' }, env: {} }).state
+  assert.equal(again.log.length, end.state.log.length)
+  const next = prompt2(again, 'aaaa1111', 'nuova coda')
+  assert.equal(next.log.length, end.state.log.length)
+  assert.equal(next.turn.session, 'aaaa1111')
+  // End to end: the user install registers sessionEnd, and the hook writes the row.
+  const home = mkdtempSync(join(tmpdir(), 'eg-end-'))
+  execFileSync('node', ['scripts/install.mjs', '--user'], { env: { ...process.env, COPILOT_HOME: home }, encoding: 'utf8' })
+  const cfg = JSON.parse(readFileSync(join(home, 'hooks', 'effort-guard.json'), 'utf8'))
+  assert.ok(cfg.hooks.sessionEnd, 'sessionEnd registered')
+  assert.equal(cfg.hooks.agentStop, undefined, 'agentStop stays cloud-only')
+  const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), EFFORT_GUARD_DEBUG: '', COPILOT_AGENT_PROMPT: '', GITHUB_COPILOT_API_TOKEN: '' }
+  const call = (p, arg) => execFileSync('node', ['src/effort-guard.mjs', arg], { input: JSON.stringify(p), env, encoding: 'utf8' })
+  call({ sessionId: 'prev0001', prompt: 'x' }, 'prompt')
+  call({ sessionId: '84af6645', prompt: 'aggiorna' }, 'prompt')
+  call({ sessionId: '84af6645', toolName: 'view', toolArgs: { path: 'a' }, toolResult: { resultType: 'success', textResultForLlm: 'ok' } }, 'tool')
+  call({ sessionId: '84af6645', reason: 'complete' }, 'end')
+  const state = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8'))
+  assert.equal(state.log.at(-1).session, '84af6645')
 })
