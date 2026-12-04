@@ -8,7 +8,9 @@ import { createHash } from 'node:crypto'
 
 // Tools that write files (Copilot CLI and VS Code agent names; prefix match, case-insensitive).
 // Not confirmed on a real capture yet: `effort-guard payloads` lists the names that arrive.
-const EDIT_TOOL = /^(edit|create|write|str_replace|apply_patch|replace_string_in_file|multi_replace_string_in_file|insert_edit_into_file|create_file|editfiles|edit_file|write_file|notebook_edit)/i
+// Whole names: a prefix would also take write_bash / write_powershell (input to a running
+// shell) or any future create_* tool that writes no file of the project.
+const EDIT_TOOL = /^(?:edit|create|write|str_replace|str_replace_editor|apply_patch|replace_string_in_file|multi_replace_string_in_file|insert_edit_into_file|create_file|editfiles|edit_files?|write_file|notebook_edit|edit_notebook_file)$/i
 
 export function isEditTool(tool) {
   return EDIT_TOOL.test(String(tool ?? ''))
@@ -17,7 +19,7 @@ export function isEditTool(tool) {
 // Short hashes of the edited paths: enough to spot re-edits without storing paths.
 // Paths under one of the `ignore` prefixes (bookkeeping files, see REEDIT_IGNORE in
 // benign.mjs) are left out: rewriting them is the queue's routine, not rework.
-export function editedFiles(args, ignore = []) {
+export function editedFiles(args, ignore = [], cwd = null) {
   if (!args || typeof args !== 'object') return []
   const raw = []
   for (const k of ['path', 'filePath', 'file_path', 'file', 'filename', 'target_file']) {
@@ -30,8 +32,22 @@ export function editedFiles(args, ignore = []) {
     for (const m of args.patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$|^\*\*\* Move to:\s*(.+?)\s*$/gm)) raw.push(m[1] ?? m[2])
   }
   const norm = p => p.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase()
+  // Files outside the working folder are not the project's (Copilot's own session files
+  // such as ~/.copilot/session-state/<id>/plan.md, temp files): left out, so a session
+  // that changed nothing in the repository has no re-edits. Paths inside it are made
+  // relative, so `C:\repo\a.js` and `a.js` are one file.
+  const root = cwd ? norm(String(cwd)).replace(/\/+$/, '') + '/' : null
+  const local = p => {
+    let q = p
+    if (root && /^(?:[a-z]:\/|\/|~\/)/.test(p)) {
+      if (!p.startsWith(root)) return null
+      q = p.slice(root.length)
+    }
+    return /(?:^|\/)\.(?:copilot|git)\//.test(q) ? null : q
+  }
   const skip = p => ignore.some(pre => p.startsWith(pre) || p.includes('/' + pre))
-  return [...new Set(raw.slice(0, 50).map(norm).filter(p => !skip(p)).map(p => createHash('sha1').update(p).digest('hex').slice(0, 10)))]
+  const paths = raw.slice(0, 50).map(norm).map(local).filter(p => p && !skip(p))
+  return [...new Set(paths.map(p => createHash('sha1').update(p).digest('hex').slice(0, 10)))]
 }
 
 // A follow-up prompt that asks to correct the previous result (Italian and English).
@@ -40,7 +56,9 @@ const REWORK = [
   /\bnon (funziona|va|compila|parte|passa)\b/i,
   /\b(è|e'|hai fatto|risulta) sbagliat/i,
   /\b(ancora|di nuovo) (errore|errori|rotto|fallisce|non)/i,
-  /\b(rifai|riprova|correggi|sistema|aggiusta)\b/i,
+  /\b(rifai|riprova|correggi|aggiusta)\b/i,
+  // "sistema" is also a noun ("il sistema di login"): only as the verb opening a sentence.
+  /(?:^|[.!?;:\n]\s*)sistema\b/i,
   /\b(annulla|ripristina|torna indietro)\b/i,
   /\b(doesn'?t|does not|didn'?t|did not) work\b/i,
   /\bstill (fail|failing|broken|not working|wrong|the same)\b/i,

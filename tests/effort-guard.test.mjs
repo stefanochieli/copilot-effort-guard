@@ -1049,7 +1049,7 @@ test('A: events.log says whether CHAIN_AGENT reached the hook, and doctor still 
   const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), CHAIN_AGENT: 'cli-implementation', CHAIN_PLAN: 'current-plan.md', EFFORT_GUARD_DEBUG: '' }
   execFileSync('node', ['src/effort-guard.mjs', 'prompt'], { input: JSON.stringify({ sessionId: 's1', prompt: 'go' }), env, encoding: 'utf8' })
   const line = readFileSync(join(home, 'st', 'events.log'), 'utf8').trim().split('\n').at(-1)
-  assert.match(line, / agent=cli-implementation chainEnv=yes cwd=/)
+  assert.match(line, / agent=cli-implementation chainEnv=yes chainFile=no cwd=/)
   const parsed = parseEventLine(line)
   assert.equal(parsed.agent, 'cli-implementation')
   assert.equal(parsed.chainEnv, 'yes')
@@ -1097,4 +1097,173 @@ test('E: a view/search of a path that does not exist is counted apart, not as st
   assert.equal(closed.state.log.at(-1).struggled, false)
   // A real failure still counts.
   assert.equal(onTool(emptyState(), { toolName: 'view', toolArgs: {}, toolResult: { resultType: 'failure', textResultForLlm: 'internal error' } }).turn.struggled, true)
+})
+
+// --- Field check of 2026-12-03 afternoon (points A–F, second round) --------------------
+import { chainFromFile } from '../src/effort-guard.mjs'
+import { testVerdict, printsTestRun, stillRunning, isTestCommand as isTestCmd } from '../src/detect.mjs'
+import { isDenied } from '../src/benign.mjs'
+import { utimesSync } from 'node:fs'
+
+const edit2 = path => ({ toolName: 'edit', toolArgs: { path }, toolResult: { resultType: 'success' } })
+const prompt2 = (state, id, text, opts = {}) => runHook('prompt', { prompt: text }, state, 3, new Date(), 8, 'cli', { session: { id, source: 'cli' }, env: {}, ...opts }).state
+const tool2 = (state, p, opts = {}) => runHook('tool', p, state, 3, new Date(), 8, 'cli', { env: {}, ...opts }).state
+const fail2 = (state, p) => runHook('failure', p, state, 3, new Date(), 8, 'cli', { env: {} }).state
+
+test('A2: the agent and plan come from chain-logs/sessione-corrente.json when the variables do not arrive', () => {
+  const base = mkdtempSync(join(tmpdir(), 'eg-chainfile-'))
+  const main = join(base, 'register-temporary-layer')
+  const worktree = join(base, 'register-temporary-layer-agent')
+  mkdirSync(join(main, 'chain-logs'), { recursive: true })
+  mkdirSync(join(worktree, 'src'), { recursive: true })
+  const file = join(main, 'chain-logs', 'sessione-corrente.json')
+  writeFileSync(file, '\uFEFF' + JSON.stringify({ CHAIN_AGENT: 'cli-implementation', CHAIN_PLAN: 'C:\\repo\\.github\\current-plan.md' }))
+  // Found from the queue worktree (sibling `<project>-agent`) and from a subfolder.
+  assert.deepEqual(chainFromFile(join(worktree, 'src')), { agent: 'cli-implementation', plan: 'current-plan.md', file })
+  // A stale file (older than 12 h, no session) labels nothing.
+  const old = new Date(Date.now() - 13 * 3600_000)
+  utimesSync(file, old, old)
+  assert.equal(chainFromFile(worktree), null)
+  // With a session it applies to that session only, however old.
+  writeFileSync(file, JSON.stringify({ agent: 'reviewer', session: '0e79b8f7-1111-2222-3333-25571a04aaaa' }))
+  utimesSync(file, old, old)
+  assert.equal(chainFromFile(worktree, { session: '25571a04aaaa' })?.agent, 'reviewer')
+  assert.equal(chainFromFile(worktree, { session: 'db85a456' }), null)
+  assert.equal(chainFromFile(join(base, 'nowhere')), null)
+  // The hook end to end: no CHAIN_AGENT in the environment, the file names the agent.
+  writeFileSync(file, JSON.stringify({ agent: 'cli-regression-validator', plan: 'current-plan.md' }))
+  const home = mkdtempSync(join(tmpdir(), 'eg-chainfile-home-'))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CHAIN_AGENT', 'CHAIN_PLAN', 'EFFORT_GUARD_AGENT', 'EFFORT_GUARD_PLAN'].includes(k)))
+  Object.assign(env, { COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), EFFORT_GUARD_DEBUG: '' })
+  const call = p => execFileSync('node', [join(process.cwd(), 'src/effort-guard.mjs'), 'prompt'], { input: JSON.stringify(p), env, encoding: 'utf8' })
+  call({ sessionId: 'db85a456', prompt: 'valida', cwd: worktree })
+  call({ sessionId: 'next0001', prompt: 'go', cwd: worktree })
+  const state = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8'))
+  assert.equal(state.log.at(-1).agent, 'cli-regression-validator')
+  assert.equal(state.log.at(-1).plan, 'current-plan.md')
+  assert.match(readFileSync(join(home, 'st', 'events.log'), 'utf8'), / agent=cli-regression-validator chainEnv=no chainFile=yes cwd=/)
+})
+
+test('B2: a prompt written by the launcher never marks rework; "sistema" as a noun is not a request', () => {
+  const env = { CHAIN_AGENT: 'cli-implementation' }
+  let s = { ...emptyState(), started: true }
+  s = prompt2(s, '25571a04', 'implementa il task', { env })
+  s = prompt2(s, '25571a04', 'Se i test falliscono correggi e riprova. Non funziona? Rifai.', { env })
+  s = prompt2(s, 'next0001', 'go', { env })
+  assert.equal(s.log.at(-2).rework, undefined, 'queue prompt of the same session')
+  assert.equal(looksLikeRework('aggiorna il sistema di login'), false)
+  assert.equal(looksLikeRework('Sistema il test che fallisce'), true)
+  assert.equal(looksLikeRework('ok. sistema anche il mapper'), true)
+  // A person in a session still marks it, and the run tells which turn it marked.
+  let t = { ...emptyState(), started: true }
+  t = prompt2(t, 'solo0001', 'aggiungi il mapper')
+  const r = runHook('prompt', { prompt: 'non funziona, correggi' }, t, 3, new Date(), 8, 'cli', { session: { id: 'solo0001', source: 'cli' }, env: {} })
+  assert.equal(r.reworkOf.session, 'solo0001')
+  // An entry without a session (older data) is never marked by a known session.
+  const legacy = { ...emptyState(), started: true, log: [{ ts: 't0', struggled: false, streak: 0, kind: 'cli' }] }
+  assert.equal(prompt2(legacy, 'abc12345', 'rifai').log.find(e => e.ts === 't0').rework, undefined)
+})
+
+test('C2: files outside the project (Copilot session files) and shell input are not edits; old session-less entries are not compared', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'eg-files-'))
+  assert.equal(isEditTool('write_powershell'), false)
+  assert.equal(isEditTool('write_bash'), false)
+  assert.equal(isEditTool('create'), true)
+  const outside = 'C:\\Users\\me\\.copilot\\session-state\\db85a456\\plan.md'
+  assert.deepEqual(editedFiles({ path: outside }, [], 'C:\\repo'), [])
+  assert.deepEqual(editedFiles({ path: '/tmp/x.txt' }, [], '/repo'), [])
+  assert.equal(editedFiles({ path: 'C:\\repo\\src\\A.java' }, [], 'C:\\repo')[0], editedFiles({ path: 'src/A.java' }, [], 'C:\\repo')[0])
+  assert.deepEqual(editedFiles({ path: '.copilot/plan.md' }), [])
+  // The validator writes only its plan in the session folder, twice: no file, no re-edit.
+  let s = { ...emptyState(), started: true, recentFiles: [editedFiles({ path: 'src/A.java' })] }
+  s = prompt2(s, 'db85a456', 'valida')
+  s = tool2(s, edit2(join(homedir(), '.copilot', 'session-state', 'db85a456', 'plan.md')), { cwd })
+  s = tool2(s, { toolName: 'write_powershell', toolArgs: { shellId: '3', input: 'y' }, toolResult: { resultType: 'success', textResultForLlm: '' } }, { cwd })
+  s = prompt2(s, 'db85a456', 'continua')
+  s = tool2(s, edit2(join(homedir(), '.copilot', 'session-state', 'db85a456', 'plan.md')), { cwd })
+  s = tool2(s, edit2('src/A.java'), { cwd })
+  s = prompt2(s, 'next0001', 'go')
+  const [first, second] = s.log.slice(-2)
+  assert.equal(first.files, undefined)
+  assert.equal(first.reedits, undefined)
+  assert.equal(second.files, 1)
+  assert.equal(second.reedits, undefined, 'src/A.java was in a session-less entry of before: not comparable')
+})
+
+test('D2: the test result is read from the text, also through read_powershell and Windows spellings', () => {
+  assert.equal(testVerdict('[ERROR] Tests run: 3, Failures: 3, Errors: 0, Skipped: 0\n[ERROR] BUILD FAILURE'), 'red')
+  assert.equal(testVerdict('[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS'), 'green')
+  assert.equal(testVerdict('Tests run: 3, Failures: 0, Errors: 1'), 'red')
+  assert.equal(testVerdict('BUILD SUCCESSFUL in 4s'), 'green')
+  assert.equal(testVerdict('nothing here'), null)
+  for (const c of ['.\\mvnw.cmd test', 'C:\\tools\\maven\\bin\\mvn.cmd -q test', 'cmd /c "mvn test"', '& "mvn" test -Dtest=X']) assert.equal(isTestCmd(c), true, c)
+  assert.equal(printsTestRun('.\\scripts\\run-tests.ps1', 'Tests run: 3, Failures: 0\nBUILD SUCCESS'), true)
+  assert.equal(printsTestRun('Get-Content target\\build.log', 'Tests run: 3, Failures: 1\nBUILD FAILURE'), false)
+  assert.equal(stillRunning('Command still running after 30 seconds. Use read_powershell with shellId 7'), true)
+
+  // 0e79b8f7: mvn test | Select-String, red with exit 1, then green; the long run's
+  // output arrives through read_powershell.
+  const cmd = 'mvn test -Dtest=DistStopPidTest -q 2>&1 | Select-String -Pattern "Tests run|BUILD"'
+  const ps = (text, args = {}) => ({ toolName: 'powershell', toolArgs: { command: cmd, ...args }, toolResult: { resultType: 'success', textResultForLlm: text } })
+  const read = text => ({ toolName: 'read_powershell', toolArgs: { shellId: '7' }, toolResult: { resultType: 'success', textResultForLlm: text } })
+  let s = { ...emptyState(), started: true }
+  s = prompt2(s, '0e79b8f7', 'fix DistStopPid')
+  s = tool2(s, ps('Command still running after 30 seconds. Use read_powershell with shellId: 7'))
+  assert.equal(s.turn.tests, undefined, 'no verdict while it runs')
+  s = tool2(s, read('[ERROR] Tests run: 3, Failures: 3, Errors: 0, Skipped: 0\n[ERROR] BUILD FAILURE\n<exited with exit code 1>'))
+  assert.equal(s.turn.tests, 'red')
+  assert.equal(s.turn.struggled, true)
+  s = tool2(s, edit2('src/DistStopPid.java'))
+  s = tool2(s, ps('[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n<exited with exit code 1>'))
+  assert.equal(s.turn.tests, 'green', 'the text says green even if the pipe reports 1')
+  s = prompt2(s, 'next0001', 'go')
+  const row = s.log.at(-1)
+  assert.deepEqual([row.session, row.tests, row.struggled], ['0e79b8f7', 'green', false])
+})
+
+test('E2: a refused tool is counted as denied; a failed exit that ends the turn is not struggling', () => {
+  assert.equal(isDenied('denied', ''), true)
+  assert.equal(isDenied('failure', 'Permission denied and could not request permission from user', true), true)
+  assert.equal(isDenied('failure', 'Permission denied: shell(Remove-Item) is denied by the configured rules', true), true)
+  assert.equal(isDenied('success', 'bash: ./run.sh: Permission denied', false), false, "a command's own EACCES is not a rule")
+  // 62b5ce2a: the validator is refused Remove-Item.
+  let s = { ...emptyState(), started: true }
+  s = prompt2(s, '62b5ce2a', 'valida')
+  s = fail2(s, { toolName: 'powershell', toolArgs: { command: 'Remove-Item tmp -Recurse' }, error: { message: 'Permission denied and could not request permission from user: shell(Remove-Item)' } })
+  assert.equal(s.turn.struggled, false)
+  s = prompt2(s, 'next0001', 'go')
+  assert.equal(s.log.at(-1).denied, 1)
+  assert.equal(s.log.at(-1).struggled, false)
+
+  // Reviewer: validate-plan --strict exits 1 on a finding, then the session answers.
+  const check = { toolName: 'powershell', toolArgs: { command: 'node .github/scripts/validate-plan.mjs --strict' }, toolResult: { resultType: 'success', textResultForLlm: 'R1: step 3 has no test\n<exited with exit code 1>' } }
+  let r = { ...emptyState(), started: true }
+  r = prompt2(r, 'rev00001', 'rivedi il piano')
+  r = tool2(r, check)
+  assert.equal(r.turn.struggled, true, 'provisional while the turn is open')
+  r = tool2(r, { toolName: 'view', toolArgs: { path: 'plan.md' }, toolResult: { resultType: 'success', textResultForLlm: '...' } })
+  r = prompt2(r, 'next0001', 'go')
+  assert.deepEqual([r.log.at(-1).struggled, r.log.at(-1).cleared, r.streak], [false, 'final_exit', 0])
+
+  // The same exit followed by another attempt is still struggling.
+  let t = { ...emptyState(), started: true }
+  t = prompt2(t, 'rev00002', 'rivedi')
+  t = tool2(t, check)
+  t = tool2(t, edit2('plan.md'))
+  t = tool2(t, { ...check, toolArgs: { command: 'node .github/scripts/validate-plan.mjs' } })
+  t = prompt2(t, 'next0002', 'go')
+  assert.equal(t.log.at(-1).struggled, true)
+  // An earlier struggle in the turn is kept when the final exit is forgiven.
+  let u = { ...emptyState(), started: true }
+  u = prompt2(u, 'rev00003', 'rivedi')
+  u = fail2(u, { toolName: 'edit', toolArgs: { path: 'a' }, error: 'boom' })
+  u = tool2(u, check)
+  u = prompt2(u, 'next0003', 'go')
+  assert.deepEqual([u.log.at(-1).struggled, u.log.at(-1).reason], [true, 'tool_error'])
+})
+
+test('F2: one closed turn is one log row (and one CSV row); the open turn is not counted yet', () => {
+  let s = { ...emptyState(), started: true }
+  for (let i = 0; i < 9; i++) s = runHook('prompt', { prompt: `p${i}` }, s, 3, new Date(), 8, 'agent', { session: { id: '1c14d672', source: 'copilot@vscode' }, env: {} }).state
+  assert.equal(s.log.filter(e => e.kind === 'agent' && e.session === '1c14d672').length, 8, '9 prompts: 8 closed turns, the 9th is still open')
 })

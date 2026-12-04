@@ -15,8 +15,8 @@ import { basename, dirname, join, relative, isAbsolute, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignoresExitCode } from './detect.mjs'
-import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead } from './benign.mjs'
+import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignoresExitCode, testVerdict, printsTestRun, stillRunning } from './detect.mjs'
+import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead, isDenied } from './benign.mjs'
 import { formatDoctor, renderBar } from './report.mjs'
 import { redact, clip } from './redact.mjs'
 import { isEditTool, editedFiles, looksLikeRework, qualitySummary } from './quality.mjs'
@@ -300,31 +300,65 @@ export function mergeLane(state, lane, next, now = new Date()) {
 }
 
 // Pure state transitions: the CLI wrapper below only does I/O.
-export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules() } = {}) {
+const SHELL_TOOL = /^(bash|shell|powershell|pwsh|run_in_terminal|runInTerminal|terminal|execute)/i
+// Tools that read (or feed) a shell started earlier in the background: their output is
+// the output of that shell's command (Copilot CLI: read_powershell { shellId }).
+const SHELL_READ = /^(?:read|write)_(?:bash|powershell|shell)$/i
+const SHELL_KEEP = 5
+
+function shellIdOf(args, text = '') {
+  const v = pick(args, 'shellId', 'shell_id', 'sessionId', 'session_id')
+  if (typeof v === 'string' || typeof v === 'number') return String(v).slice(0, 64)
+  const m = /\bshell ?id\b["'\s:=]{0,4}([\w-]{1,64})/i.exec(String(text).slice(-2000))
+  return m ? m[1] : null
+}
+
+// Keys of the open turn carried from one tool event to the next.
+const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit']
+
+export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
   // tool execution says anything about the task being hard.
   const errorContext = pick(payload, 'errorContext', 'error_context')
   if (errorContext !== undefined && errorContext !== 'tool_execution') {
     return state
   }
-  const { tool, command, text, resultType, args } = readTool(payload)
+  const { tool, command: ownCommand, text, resultType, args } = readTool(payload)
   const failed = failedEvent || resultType === 'failure'
-  const isShell = /^(bash|shell|powershell|pwsh|run_in_terminal|runInTerminal|terminal|execute)/i.test(tool)
+
+  // A call refused by a permission rule is the workflow's rule, not the agent's
+  // struggle: counted apart (`denied`), never as an error or an exit code.
+  if (isDenied(resultType, text, failed)) {
+    return { ...state, turn: { ...state.turn, denied: (state.turn.denied ?? 0) + 1 } }
+  }
+
+  // read_powershell / read_bash: the output of a command left running in the background.
+  // It is judged as that command (a long `mvn test` gives its verdict here).
+  const reading = SHELL_READ.test(tool)
+  const command = reading ? (state.turn.shells?.[shellIdOf(args)] ?? state.turn.lastShell ?? '') : ownCommand
+  const isShell = SHELL_TOOL.test(tool) || (reading && Boolean(command))
 
   // Quality signals of the turn (they never change the streak): files written and the
   // outcome of the last test/build command.
   const quality = {}
   if (!failed && isEditTool(tool)) {
-    const files = editedFiles(args, rules.reeditIgnore ?? [])
+    const files = editedFiles(args, rules.reeditIgnore ?? [], cwd)
     if (files.length) quality.files = [...new Set([...(state.turn.files ?? []), ...files])].slice(0, 200)
     // A file edited before a red test run and edited again after it: a fix of the
     // agent's own work inside the turn, counted with the re-edits.
     const again = files.filter(f => state.turn.redFiles?.includes(f))
     if (again.length) quality.fixed = [...new Set([...(state.turn.fixed ?? []), ...again])].slice(0, 200)
   }
+  // Something done after a failed exit: the failure was not the last word of the turn.
+  const dropFinal = turn => {
+    if (!turn.finalExit) return turn
+    const { finalExit, ...rest } = turn
+    return rest
+  }
 
   if (!isShell && !failed) {
-    return quality.files ? { ...state, turn: { ...state.turn, ...quality } } : state
+    if (quality.files) return { ...state, turn: { ...dropFinal(state.turn), ...quality } }
+    return isEditTool(tool) && state.turn.finalExit ? { ...state, turn: dropFinal(state.turn) } : state
   }
 
   // A view/search of a path that is not there (an optional file, a plan not written
@@ -333,14 +367,31 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     return { ...state, turn: { ...state.turn, missingReads: (state.turn.missingReads ?? 0) + 1 } }
   }
 
+  const kept = command ? clip(redact(command), COMMAND_LIMIT) : ''
+  // The shell command of this call, for a later read_powershell of the same shell.
+  const shellTrack = {}
+  if (isShell && !reading && kept) {
+    shellTrack.lastShell = kept
+    const id = shellIdOf(args, text)
+    if (id) shellTrack.shells = Object.fromEntries([...Object.entries(state.turn.shells ?? {}).filter(([k]) => k !== id), [id, kept]].slice(-SHELL_KEEP))
+  }
+
   const result = pick(payload, 'toolResult', 'tool_response', 'toolResponse', 'tool_result')
   const exitCode = isShell ? exitCodeOf(result && typeof result === 'object' ? result : {}, text) : null
+  // Still running in the background: no verdict yet, it comes with read_powershell.
+  if (isShell && !failed && exitCode === null && stillRunning(text)) {
+    return { ...state, turn: { ...dropFinal(state.turn), ...shellTrack } }
+  }
+  // A Maven/Gradle run is recognised by its command or, when a script runs it, by
+  // the summary it prints.
+  const testRun = isShell && (isTestCommand(command) || printsTestRun(command, text))
+  const verdict = testRun ? testVerdict(text) : null
   const badExit = exitCode !== null && exitCode !== 0 && !ignoresExitCode(command) && !isProbe(command, rules)
-  let reason = failed ? 'tool_error' : looksLikeTestFailure(command, text) ? 'test_failure_pattern' : badExit ? 'exit_code' : null
+  let reason = failed ? 'tool_error' : (testRun && verdict === 'red') || looksLikeTestFailure(command, text) ? 'test_failure_pattern' : badExit && verdict !== 'green' ? 'exit_code' : null
   // Errors that say nothing about the task (benign.mjs, extendable per repository).
   // A real test/build failure is always counted.
   let missing = false
-  if (reason && reason !== 'test_failure_pattern' && !isTestCommand(command)) {
+  if (reason && reason !== 'test_failure_pattern' && !testRun) {
     if (isBenignError(text, rules)) {
       reason = null
     } else if (isMissingCommand(text, exitCode, rules)) {
@@ -348,8 +399,11 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
       if (!state.turn.missing) reason = null // the first one in a turn is forgiven
     }
   }
-  if (isShell && isTestCommand(command)) {
-    quality.tests = isTestSuccess(command, text, exitCode) && !failed ? 'green' : 'red'
+  const green = testRun && !failed && (verdict ? verdict === 'green' : isTestSuccess(command, text, exitCode))
+  if (testRun) {
+    // The text's own verdict (BUILD SUCCESS / Tests run: 3, Failures: 3) wins over the
+    // exit code, which a pipe (`| Select-String`) can hide or change.
+    quality.tests = green ? 'green' : 'red'
     // Test/build runs in this turn: the cloud agent has a single turn per job, so its
     // struggle is measured on red runs in a row inside the turn (see cloudWarning).
     const reds = quality.tests === 'red' ? (state.turn.reds ?? 0) + 1 : 0
@@ -357,29 +411,33 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     Object.assign(quality, { runs: (state.turn.runs ?? 0) + 1, redRuns: (state.turn.redRuns ?? 0) + (reds ? 1 : 0), reds, maxReds: Math.max(state.turn.maxReds ?? 0, reds) })
     // The command that reruns only the failed tests, when the output names them.
     // Redacted: it is built from the command line, which can hold a token.
-    const rerun = reds ? suggestRerun(command, text, { shell: tool }) : null
+    const rerun = reds ? suggestRerun(command, text, { shell: reading ? tool.replace(/^\w+?_/, '') : tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
-  const counters = Object.fromEntries(['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads'].filter(k => state.turn[k] !== undefined).map(k => [k, state.turn[k]]))
-  const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
+  const counters = Object.fromEntries(TURN_KEYS.filter(k => state.turn[k] !== undefined && k !== 'finalExit').map(k => [k, state.turn[k]]))
+  const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...shellTrack, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
   if (!reason) {
     // Red then green in the same turn (TDD, or a fix that worked) is not a struggle.
     // EFFORT_GUARD_RED_GREEN=0 turns this off.
-    if (state.turn.struggled && state.turn.test && isShell && process.env.EFFORT_GUARD_RED_GREEN !== '0' && isTestSuccess(command, text, exitCode)) {
+    if (state.turn.struggled && state.turn.test && isShell && process.env.EFFORT_GUARD_RED_GREEN !== '0' && green) {
       return { ...state, turn: { struggled: false, reason: null, command: null, ...keep } }
     }
-    return quality.tests || quality.files || (missing && !state.turn.missing) ? { ...state, turn: { ...state.turn, ...keep } } : state
+    // Any later shell command means the failed exit was not the turn's last word.
+    return isShell || quality.files || (missing && !state.turn.missing) ? { ...state, turn: { ...dropFinal(state.turn), ...keep } } : state
   }
 
-  // What is kept is a short, redacted copy: the full command line can hold a token.
-  const kept = command ? clip(redact(command), COMMAND_LIMIT) : ''
   const repeated = state.turn.struggled && kept && state.turn.command === kept
+  const finalReason = repeated ? 'repeated_error' : reason
+  // A non-zero exit (not a test run) is provisional: if nothing else runs after it and
+  // the turn ends there, it was the answer of a check (validate-plan --strict finding a
+  // problem), not a struggle. closeTurn restores what the turn was before it.
+  const finalExit = finalReason === 'exit_code' ? { prior: state.turn.finalExit ? state.turn.finalExit.prior : state.turn.struggled ? { reason: state.turn.reason, command: state.turn.command, test: state.turn.test } : null } : undefined
 
   return {
     ...state,
     // `test`: the struggle came from a test/build command, so a later green run of one clears it.
-    turn: { struggled: true, reason: repeated ? 'repeated_error' : reason, command: kept || state.turn.command, test: isTestCommand(command) || (state.turn.struggled && state.turn.test) || undefined, ...keep },
+    turn: { struggled: true, reason: finalReason, command: kept || state.turn.command, test: testRun || (state.turn.struggled && state.turn.test) || undefined, ...keep, ...(finalExit ? { finalExit } : {}) },
   }
 }
 
@@ -390,7 +448,9 @@ const RECENT_TURNS = 3
 // Entries are { s: session, f: files }; plain arrays (before 0.21.0) have no session.
 function reedits(files, recent, session = null) {
   if (!files?.length || !Array.isArray(recent)) return []
-  const same = recent.filter(r => Array.isArray(r) || !session || !r?.s || r.s === session)
+  // With a known session, entries without one (plain arrays, turns with no session id)
+  // are not comparable: they may be another agent's.
+  const same = recent.filter(r => (session ? !Array.isArray(r) && r?.s === session : true))
   const seen = new Set(same.flatMap(r => (Array.isArray(r) ? r : Array.isArray(r?.f) ? r.f : [])))
   return files.filter(f => seen.has(f))
 }
@@ -400,6 +460,14 @@ function reedits(files, recent, session = null) {
 export function closeTurn(state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM) {
   if ((state.log.length === 0 || state.fresh) && !state.turn.struggled && state.streak === 0 && !state.started) {
     return { state: { ...state, started: true }, warning: null, notice: null }
+  }
+  // The turn ended right after a failed exit, with no other attempt: the exit was the
+  // result of a check (a validator, `validate-plan --strict`), not a struggle. The turn
+  // is what it was before that command. EFFORT_GUARD_FINAL_EXIT=0 turns this off.
+  const finalExit = state.turn.finalExit && state.turn.reason === 'exit_code' && process.env.EFFORT_GUARD_FINAL_EXIT !== '0'
+  if (finalExit) {
+    const prior = state.turn.finalExit.prior
+    state = { ...state, turn: { ...state.turn, struggled: Boolean(prior), reason: prior?.reason ?? null, command: prior?.command ?? null, test: prior?.test } }
   }
 
   // A turn whose last test/build run is green ended well: whatever failed on the way
@@ -421,7 +489,12 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   // gone to sleep, not work.
   if (state.turn.pause) entry.pause = state.turn.pause
   if (green && state.turn.struggled) entry.cleared = state.turn.reason ?? true
+  else if (finalExit) entry.cleared = 'final_exit'
   const { tests, files } = state.turn
+  // Files of the project written in the turn (after the filters of editedFiles): a
+  // session that changed nothing has none, and then no re-edits either.
+  if (files?.length) entry.files = files.length
+  if (state.turn.denied) entry.denied = state.turn.denied
   if (tests) entry.tests = tests
   // Who ran the turn: the session and agent of the prompt that opened it, not of the
   // prompt that closes it (in a queue that is the next agent).
@@ -710,7 +783,7 @@ export function homeDir(self = fileURLToPath(import.meta.url)) {
   return isUnder(self, copilotHome()) ? dirname(self) : stateDir()
 }
 
-function logEvent(event, payload, state, now = new Date()) {
+function logEvent(event, payload, state, now = new Date(), chain = null) {
   const { id, source } = readSession(payload)
   const dir = homeDir()
   const path = join(dir, 'events.log')
@@ -718,9 +791,11 @@ function logEvent(event, payload, state, now = new Date()) {
   const { tool } = readTool(payload)
   // agent=: what the hook sees for this process (payload, else CHAIN_AGENT /
   // EFFORT_GUARD_AGENT); chainEnv= says whether the launcher's variable reached the hook.
-  const agent = agentOf(payload) ?? agentFromEnv()
+  const agent = agentOf(payload) ?? agentFromEnv() ?? chain?.agent
   const chainEnv = process.env.CHAIN_AGENT !== undefined || process.env.EFFORT_GUARD_AGENT !== undefined ? 'yes' : 'no'
-  const line = `${now.toISOString()} ${event}${tool ? ` tool=${tool}` : ''} struggled=${state.turn.struggled} streak=${state.streak} session=${id} src=${source} agent=${agent ?? '-'} chainEnv=${chainEnv} cwd=${activeCwd}\n`
+  // chainFile= only on prompts (the file is read there): yes when it named the agent or plan.
+  const chainFile = event === 'prompt' ? ` chainFile=${chain ? 'yes' : 'no'}` : ''
+  const line = `${now.toISOString()} ${event}${tool ? ` tool=${tool}` : ''} struggled=${state.turn.struggled} streak=${state.streak} session=${id} src=${source} agent=${agent ?? '-'} chainEnv=${chainEnv}${chainFile} cwd=${activeCwd}\n`
   appendFileSync(path, line, { mode: FILE_MODE })
   try {
     if (statSync(path).size > 200_000) {
@@ -811,6 +886,62 @@ export function planFromEnv(env = process.env) {
   return v.trim().split(/[\\/]/).pop().replace(/[^\w .@-]/g, '').slice(0, 60) || null
 }
 
+// Fallback when the launcher's variables do not reach the hooks: a small JSON file the
+// launcher writes before starting each agent, e.g. chain-logs/sessione-corrente.json:
+//   { "agent": "cli-implementation", "plan": "current-plan.md", "session": "<optional>" }
+// (CHAIN_AGENT / CHAIN_PLAN keys are read too). Looked for in the working folder and its
+// parents and, for a queue worktree (`<project>-agent` or a git worktree), in the main
+// project. With a `session` it applies to that Copilot session only; without one, only
+// while it is fresh (written in the last `maxAgeHours`), so a file left behind by an old
+// queue does not label later sessions. Path: EFFORT_GUARD_CHAIN_FILE or "chainFile" in
+// .effort-guard.json, relative to those folders or absolute.
+export const CHAIN_FILE = 'chain-logs/sessione-corrente.json'
+const CHAIN_MAX_AGE_HOURS = 12
+
+function chainDirs(cwd) {
+  const dirs = []
+  let dir = resolve(String(cwd))
+  for (let i = 0; i < 6; i++) {
+    dirs.push(dir)
+    try {
+      const pointer = readFileSync(join(dir, '.git'), 'utf8')
+      const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/\r\n]+\s*$/m.exec(pointer)
+      if (m) dirs.push(resolve(dir, m[1]))
+    } catch {}
+    if (/-agent$/.test(dir)) dirs.push(dir.slice(0, -'-agent'.length))
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return [...new Set(dirs)]
+}
+
+export function chainFromFile(cwd, { file = process.env.EFFORT_GUARD_CHAIN_FILE || CHAIN_FILE, session = null, now = new Date(), maxAgeHours = CHAIN_MAX_AGE_HOURS } = {}) {
+  if (!cwd || !file) return null
+  const candidates = isAbsolute(file) ? [file] : chainDirs(cwd).map(d => join(d, file))
+  for (const path of candidates) {
+    let raw, mtime
+    try {
+      mtime = statSync(path).mtimeMs
+      raw = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
+    } catch {
+      continue
+    }
+    if (!raw || typeof raw !== 'object') return null
+    const owner = pick(raw, 'session', 'sessionId', 'session_id')
+    const short = v => String(v).replace(/[^A-Za-z0-9]/g, '').slice(-8)
+    if (owner !== undefined && owner !== '') {
+      if (!session || short(owner) !== short(session)) return null
+    } else if (now.getTime() - mtime > maxAgeHours * 3_600_000) {
+      return null
+    }
+    const agent = agentFromEnv({ CHAIN_AGENT: pick(raw, 'agent', 'CHAIN_AGENT', 'agentName') })
+    const plan = planFromEnv({ CHAIN_PLAN: pick(raw, 'plan', 'CHAIN_PLAN') })
+    return agent || plan ? { agent, plan, file: path } : null
+  }
+  return null
+}
+
 export function agentOf(payload) {
   const v = pick(payload, 'agent', 'agentName', 'agent_name', 'agentId', 'agent_id', 'subagent', 'subagentType', 'subagent_type', 'chatMode')
   const name = typeof v === 'object' && v ? pick(v, 'name', 'slug', 'id') : v
@@ -849,7 +980,7 @@ function progressLine(message) {
   return { type: 'progress', message }
 }
 
-export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env } = {}) {
+export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env, chain = null, cwd = null } = {}) {
   if (event === 'stop' || event === 'end') {
     // Only the cloud agent gets a report: there the session log is the only place to see it.
     return { state, stderr: null, stdout: null, progress: cloud ? progressLine(cloudReport(state)) : null }
@@ -872,27 +1003,35 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     }
     // The turn that starts now remembers who runs it.
     const sessionId = session?.id && session.id !== '-' ? session.id : null
-    const agent = agentOf(payload) ?? agentFromEnv(env)
-    const plan = planFromEnv(env)
+    // Payload, then the launcher's environment, then its file (chain-logs/sessione-corrente.json).
+    const agent = agentOf(payload) ?? agentFromEnv(env) ?? chain?.agent ?? null
+    const plan = planFromEnv(env) ?? chain?.plan ?? null
+    // A prompt written by a launcher (run-chain) is the next step of a script, never a
+    // person reacting to the result: it marks no rework, whatever words it contains.
+    const launched = Boolean(agentFromEnv(env) || planFromEnv(env) || chain?.agent || chain?.plan)
     if (sessionId || agent || plan) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}) } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // A prompt asking to fix or redo marks the turn it reacts to: the last one closed
     // in the same lane (Chat and CLI turns interleave in the shared log) and, when both
     // are known, in the same session: the prompt of the next agent of a queue is not a
     // reaction to the previous agent's work.
-    if (closed.logged && looksLikeRework(pick(payload, 'prompt', 'user_prompt', 'userPrompt'))) {
-      const i = next.log.findLastIndex(e => (!lane || !e.kind || e.kind === lane) && (!sessionId || !e.session || e.session === sessionId))
+    let reworkOf = null
+    if (closed.logged && !launched && looksLikeRework(pick(payload, 'prompt', 'user_prompt', 'userPrompt'))) {
+      // With a known session only a turn of that same session: an entry without a
+      // session may be another agent's.
+      const i = next.log.findLastIndex(e => (!lane || !e.kind || e.kind === lane) && (sessionId ? e.session === sessionId : true))
       if (i >= 0) {
         const log = [...next.log]
         log[i] = { ...log[i], rework: true }
         next = { ...next, log }
+        reworkOf = { session: log[i].session ?? '-', ts: log[i].ts }
       }
     }
-    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice }
+    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf }
   }
 
   if (event === 'tool' || event === 'failure') {
-    let next = onTool(state, payload, { failed: event === 'failure', rules })
+    let next = onTool(state, payload, { failed: event === 'failure', rules, cwd })
     // The prompt hook cannot inject context in every host, so the warning that
     // the prompt hook produced is handed over on the first tool event instead.
     if (next.pendingWarning) {
@@ -1156,13 +1295,23 @@ function main() {
     const view = laneView(before, lane)
     const last = before.lanes ? before.lanes[lane]?.last : before.updated
     const start = event === 'prompt' ? newEpisode(view, { last, now, gapMinutes, sessionId: session.id, resetOnSession }) : event === 'tool' || event === 'failure' ? notePause(view, { last, now, minutes: gapMinutes > 0 ? gapMinutes : DEFAULT_GAP_MINUTES }) : view
-    const result = run(event, payload, start, threshold, now, calmThreshold, lane, { rules, session, cloud })
+    let chain = null
+    if (event === 'prompt' && !agentFromEnv() && !planFromEnv()) {
+      try {
+        chain = chainFromFile(activeCwd, { file: process.env.EFFORT_GUARD_CHAIN_FILE || (typeof config.chainFile === 'string' && config.chainFile) || CHAIN_FILE, session: pick(payload, 'sessionId', 'session_id') ?? session.id, now })
+      } catch {}
+    }
+    const result = run(event, payload, start, threshold, now, calmThreshold, lane, { rules, session, cloud, chain, cwd: activeCwd })
     if (result.duplicate) {
       return
     }
     result.state = { ...mergeLane(before, lane, result.state, now), cwd: activeCwd, updated: new Date().toISOString(), threshold, calmThreshold, session, sessions: touchSession(before.sessions, session), resetAt: before.resetAt }
     save(path, result.state)
-    logEvent(event, payload, result.state)
+    logEvent(event, payload, result.state, new Date(), chain)
+    // Which turn a prompt marked as rework, and from which session: no prompt text.
+    if (result.reworkOf) {
+      appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} REWORK turn=${result.reworkOf.ts} session=${result.reworkOf.session} by=${session.id}\n`)
+    }
     // The warning is logged once, when the prompt hook produces it; the copy handed
     // over on a tool event is the same message.
     if (result.stderr && event === 'prompt') {
