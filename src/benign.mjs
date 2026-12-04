@@ -5,10 +5,29 @@
 export const BENIGN_ERRORS = [
   'view_range out of bounds', // the view tool asked for lines past the end of a file
   'too large, not read', // the view tool refused a big file
-  'permission to run this tool was denied', // a permission rule, not a struggle
-  '--deny-tool', // command refused by a --deny-tool rule
+]
+
+// A tool call refused by a permission rule (--deny-tool, a non-interactive `-p` run that
+// cannot ask): a rule of the workflow, not the agent struggling. Counted apart as
+// `denied`. Copilot CLI: "Permission denied and could not request permission from
+// user", or a message naming the rule (`shell(Remove-Item)`), or resultType 'denied'.
+// A command's own "Permission denied" (a file it cannot open) is not one of these.
+export const DENIED = [
+  'permission to run this tool was denied',
+  'could not request permission',
+  '--deny-tool',
   'denied by a deny-tool rule',
 ]
+const DENIED_RULE = /\bdenied\b[^\n]{0,200}?\b(?:shell|write|read|url|mcp)\(/i
+
+export function isDenied(resultType, text, failed = false) {
+  const kind = String(resultType ?? '').toLowerCase()
+  if (kind === 'denied' || kind === 'rejected') return true
+  if (!failed) return false
+  const t = String(text ?? '').slice(-TAIL)
+  const low = t.toLowerCase()
+  return DENIED.some(s => low.includes(s)) || DENIED_RULE.test(t)
+}
 
 // A command that is not installed (Windows exit 9009, "command not found"): the first
 // one in a turn is an environment hiccup, a second one in the same turn counts.

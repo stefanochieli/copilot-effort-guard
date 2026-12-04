@@ -1,6 +1,6 @@
 // Pure formatting for the `doctor` report: no I/O, so it can be tested.
 
-const EVENT_RE = /^(\S+) (\S+?)(?: tool=(\S+))? struggled=(true|false) streak=(\d+)(?: session=(\S+) src=(\S+))?(?: agent=(\S+) chainEnv=(\S+))? cwd=(.*)$/
+const EVENT_RE = /^(\S+) (\S+?)(?: tool=(\S+))? struggled=(true|false) streak=(\d+)(?: session=(\S+) src=(\S+))?(?: agent=(\S+) chainEnv=(\S+))?(?: chainFile=(\S+))? cwd=(.*)$/
 
 export function parseEventLine(line) {
   const warning = line.match(/^(\S+) WARNING (.*)$/)
@@ -15,7 +15,7 @@ export function parseEventLine(line) {
   if (!m) {
     return null
   }
-  return { ts: m[1], kind: 'event', event: m[2], tool: m[3] ?? null, struggled: m[4] === 'true', streak: Number(m[5]), session: m[6] ?? '-', source: m[7] ?? '?', agent: m[8] && m[8] !== '-' ? m[8] : null, chainEnv: m[9] ?? null, cwd: m[10] }
+  return { ts: m[1], kind: 'event', event: m[2], tool: m[3] ?? null, struggled: m[4] === 'true', streak: Number(m[5]), session: m[6] ?? '-', source: m[7] ?? '?', agent: m[8] && m[8] !== '-' ? m[8] : null, chainEnv: m[9] ?? null, chainFile: m[10] ?? null, cwd: m[11] }
 }
 
 export function baseName(path) {

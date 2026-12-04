@@ -2,7 +2,8 @@
 // Anything else (cat, grep, git log...) can print "FAIL" without meaning it.
 const TEST_COMMAND = new RegExp(
   [
-    String.raw`(?:^|[\s;&|(])(?:\./)?(?:mvnw?|gradlew?|jest|vitest|karma|pytest|tox|tsc|make)(?=\s|$)`,
+    // Also `.\mvnw.cmd`, `C:\tools\maven\bin\mvn.cmd`, `& "mvn"`, `cmd /c "mvn test"` (Windows).
+    String.raw`(?:^|[\s;&|("'\\/])(?:mvnw?|gradlew?|jest|vitest|karma|pytest|tox|tsc|make)(?:\.(?:cmd|bat|exe))?(?=[\s"']|$)`,
     String.raw`\bng\s+(?:test|build|lint|e2e)\b`,
     String.raw`\b(?:go|cargo|dotnet)\s+(?:test|build)\b`,
   ].join('|'),
@@ -93,4 +94,37 @@ export function ignoresExitCode(command) {
 // A test/build command that ended clean: exit 0 (or unknown) and no failure text.
 export function isTestSuccess(command, text, exitCode = null) {
   return isTestCommand(command) && (exitCode === null || exitCode === 0) && !looksLikeTestFailure(command, text)
+}
+
+// The verdict a Maven or Gradle run prints, read from the text alone: the last
+// "BUILD SUCCESS/FAILURE" (Gradle: SUCCESSFUL/FAILED), else the last
+// "Tests run: N, Failures: F, Errors: E". Works on a filtered output too
+// (`mvn test | Select-String "Tests run|BUILD"`), whatever exit code the pipe reports.
+// 'green' | 'red' | null when the text says nothing.
+export function testVerdict(text) {
+  const tail = String(text ?? '').slice(-MAX_TEXT)
+  const builds = [...tail.matchAll(/\bBUILD (SUCCESS(?:FUL)?|FAILURE|FAILED)\b/g)]
+  if (builds.length) return builds.at(-1)[1].startsWith('SUCCESS') ? 'green' : 'red'
+  const runs = [...tail.matchAll(/\bTests run:\s*(\d+),\s*Failures:\s*(\d+)(?:,\s*Errors:\s*(\d+))?/g)]
+  if (!runs.length) return null
+  const last = runs.at(-1)
+  return Number(last[2]) + Number(last[3] ?? 0) > 0 ? 'red' : 'green'
+}
+
+// Output of a Maven/Gradle run printed by a command that is not itself a runner (a
+// script, `powershell -File test.ps1`): both the test counts and the build verdict.
+// Commands that only show a file (cat, Get-Content, grep...) never count.
+const SHOW_FILE = /^\s*(?:cat|type|more|less|head|tail|gc|get-content|select-string|sls|grep|rg|findstr)\b/i
+export function printsTestRun(command, text) {
+  if (SHOW_FILE.test(String(command ?? ''))) return false
+  const tail = String(text ?? '').slice(-MAX_TEXT)
+  return /\bTests run:\s*\d+,\s*Failures:/.test(tail) && /\bBUILD (?:SUCCESS(?:FUL)?|FAILURE|FAILED)\b/.test(tail)
+}
+
+// A long command that the shell tool left running in the background: its output and
+// exit code come later, from read_bash / read_powershell ("still running after 30
+// seconds ... call read_powershell with the shellId").
+export function stillRunning(text) {
+  const t = String(text ?? '').slice(-2000)
+  return /\bstill running\b/i.test(t) || /\bread_(?:bash|powershell)\b/i.test(t)
 }
