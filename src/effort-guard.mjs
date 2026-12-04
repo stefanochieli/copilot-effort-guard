@@ -320,7 +320,11 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
+<<<<<<< HEAD
 const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia']
+=======
+const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit']
+>>>>>>> origin/claude/project-thread-gp8lcz
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -410,7 +414,10 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     // The text's own verdict (BUILD SUCCESS / Tests run: 3, Failures: 3) wins over the
     // exit code, which a pipe (`| Select-String`) can hide or change.
     quality.tests = green ? 'green' : 'red'
+<<<<<<< HEAD
     quality.testsVia = isTestCommand(command) ? 'command' : 'output'
+=======
+>>>>>>> origin/claude/project-thread-gp8lcz
     // Test/build runs in this turn: the cloud agent has a single turn per job, so its
     // struggle is measured on red runs in a row inside the turn (see cloudWarning).
     const reds = quality.tests === 'red' ? (state.turn.reds ?? 0) + 1 : 0
@@ -421,9 +428,12 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
     const rerun = reds ? suggestRerun(command, text, { shell: reading ? tool.replace(/^\w+?_/, '') : tool }) : null
     quality.rerun = rerun ? clip(redact(rerun), RERUN_LIMIT) : null
   }
+<<<<<<< HEAD
   // Files written before a failing shell command: written again later, they are a fix
   // of the agent's own work (rework). A failed edit call is not such an error.
   if (reason && isShell && state.turn.files?.length) quality.redFiles = [...new Set([...(quality.redFiles ?? state.turn.redFiles ?? []), ...state.turn.files])].slice(0, 200)
+=======
+>>>>>>> origin/claude/project-thread-gp8lcz
   const counters = Object.fromEntries(TURN_KEYS.filter(k => state.turn[k] !== undefined && k !== 'finalExit').map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...shellTrack, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
@@ -471,6 +481,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if ((state.log.length === 0 || state.fresh) && !state.turn.struggled && state.streak === 0 && !state.started) {
     return { state: { ...state, started: true }, warning: null, notice: null }
   }
+<<<<<<< HEAD
   // Nothing to log: the turn was already closed at the end of its session (sessionEnd) or
   // cleared by a reset, and no session or tool event came since. Logging it would add a
   // row with no session.
@@ -479,6 +490,8 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if (!active && t0.ended) {
     return { state: { ...state, started: true, turn: { struggled: false, reason: null, command: null } }, warning: null, notice: null }
   }
+=======
+>>>>>>> origin/claude/project-thread-gp8lcz
   // The turn ended right after a failed exit, with no other attempt: the exit was the
   // result of a check (a validator, `validate-plan --strict`), not a struggle. The turn
   // is what it was before that command. EFFORT_GUARD_FINAL_EXIT=0 turns this off.
@@ -1019,6 +1032,7 @@ function progressLine(message) {
 }
 
 export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env, chain = null, cwd = null } = {}) {
+<<<<<<< HEAD
   if (event === 'end' && !cloud) {
     // The session is over: its open turn becomes a row now, not at the next prompt in
     // this folder (the last agent of a queue may have none for hours). Only the turn of
@@ -1034,6 +1048,8 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     if (state.lastPromptKey) next = { ...next, lastPromptKey: state.lastPromptKey }
     return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null, closedAtEnd: Boolean(closed.logged) }
   }
+=======
+>>>>>>> origin/claude/project-thread-gp8lcz
   if (event === 'stop' || event === 'end') {
     // Only the cloud agent gets a report: there the session log is the only place to see it.
     return { state, stderr: null, stdout: null, progress: cloud ? progressLine(cloudReport(state)) : null }
@@ -1056,6 +1072,7 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     // Payload, then the launcher's environment, then its file (chain-logs/sessione-corrente.json).
     const agent = agentOf(payload) ?? agentFromEnv(env) ?? chain?.agent ?? null
     const plan = planFromEnv(env) ?? chain?.plan ?? null
+<<<<<<< HEAD
     // A pause or a new session before this prompt: the episode starts with this turn, so
     // the row that says `gap` is the one that came after the pause, with its session.
     const episode = state.episode ?? null
@@ -1063,14 +1080,41 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // Rework is decided by closeTurn from files and results, never from the prompt text.
     return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null }
+=======
+    // A prompt written by a launcher (run-chain) is the next step of a script, never a
+    // person reacting to the result: it marks no rework, whatever words it contains.
+    const launched = Boolean(agentFromEnv(env) || planFromEnv(env) || chain?.agent || chain?.plan)
+    if (sessionId || agent || plan) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}) } }
+    if (state.sessionId) next = { ...next, sessionId: state.sessionId }
+    // A prompt asking to fix or redo marks the turn it reacts to: the last one closed
+    // in the same lane (Chat and CLI turns interleave in the shared log) and, when both
+    // are known, in the same session: the prompt of the next agent of a queue is not a
+    // reaction to the previous agent's work.
+    let reworkOf = null
+    if (closed.logged && !launched && looksLikeRework(pick(payload, 'prompt', 'user_prompt', 'userPrompt'))) {
+      // With a known session only a turn of that same session: an entry without a
+      // session may be another agent's.
+      const i = next.log.findLastIndex(e => (!lane || !e.kind || e.kind === lane) && (sessionId ? e.session === sessionId : true))
+      if (i >= 0) {
+        const log = [...next.log]
+        log[i] = { ...log[i], rework: true }
+        next = { ...next, log }
+        reworkOf = { session: log[i].session ?? '-', ts: log[i].ts }
+      }
+    }
+    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf }
+>>>>>>> origin/claude/project-thread-gp8lcz
   }
 
   if (event === 'tool' || event === 'failure') {
     let next = onTool(state, payload, { failed: event === 'failure', rules, cwd })
+<<<<<<< HEAD
     // A turn with no prompt of its own (after a reset, or a session whose prompt hook did
     // not run) still says whose work it is: the session of its first tool event.
     const sid = session?.id && session.id !== '-' ? session.id : null
     if (sid && !next.turn.session) next = { ...next, turn: { ...next.turn, session: sid } }
+=======
+>>>>>>> origin/claude/project-thread-gp8lcz
     // The prompt hook cannot inject context in every host, so the warning that
     // the prompt hook produced is handed over on the first tool event instead.
     if (next.pendingWarning) {
@@ -1348,6 +1392,7 @@ function main() {
     result.state = { ...mergeLane(before, lane, result.state, now), cwd: activeCwd, updated: new Date().toISOString(), threshold, calmThreshold, session, sessions: touchSession(before.sessions, session), resetAt: before.resetAt }
     save(path, result.state)
     logEvent(event, payload, result.state, new Date(), chain)
+<<<<<<< HEAD
     // Why a turn has a test result: the command was a runner, or its output printed a
     // Maven/Gradle summary. Redacted and clipped command, never the output.
     const turnAfter = result.state.lanes?.[lane]?.turn ?? result.state.turn
@@ -1355,6 +1400,9 @@ function main() {
       appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} TESTS ${turnAfter.tests} via=${turnAfter.testsVia ?? '?'} session=${session.id} cmd=${clip(redact(readTool(payload).command || turnAfter.lastShell || ''), 80).replace(/\s+/g, ' ')}\n`)
     }
     // Which turn was marked as rework (a file written again after a red run), and by which session.
+=======
+    // Which turn a prompt marked as rework, and from which session: no prompt text.
+>>>>>>> origin/claude/project-thread-gp8lcz
     if (result.reworkOf) {
       appendFileSync(join(homeDir(), 'events.log'), `${new Date().toISOString()} REWORK turn=${result.reworkOf.ts} session=${result.reworkOf.session} by=${session.id}\n`)
     }
