@@ -69,6 +69,9 @@ export function formatDoctor(info, now = new Date()) {
   out.push(`  ${ok} node ${info.nodeVersion}`)
   out.push(info.hooksFound ? `  ${ok} hooks file found` : `  ${bad} hooks file MISSING: run scripts/install.mjs --user`)
   out.push(`        ${info.hooksFile}`)
+  if (info.hooksFound && info.missingEndHooks?.length) {
+    out.push(`  ${bad} ${info.missingEndHooks.join(' and ')} not registered: a turn gets its row only at the next prompt in the folder. Update the hooks (extension button, or scripts/install.mjs --user)`)
+  }
   if (info.duplicateHooks) {
     out.push(`  ${bad} hooks registered twice (user file and ${info.duplicateHooks}): each event runs two times; remove one of them`)
   }
