@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.5] — 2026-12-05
+
+### Correzioni
+
+- turn rows written at agentStop with their own time; missing-path probes not errors (#106)
+
 ## [0.20.4] — 2026-12-04
 
 ### Correzioni

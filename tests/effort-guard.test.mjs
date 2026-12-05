@@ -1361,7 +1361,7 @@ test('H: sessionEnd closes the ending session\'s turn at once; the next prompt d
   execFileSync('node', ['scripts/install.mjs', '--user'], { env: { ...process.env, COPILOT_HOME: home }, encoding: 'utf8' })
   const cfg = JSON.parse(readFileSync(join(home, 'hooks', 'effort-guard.json'), 'utf8'))
   assert.ok(cfg.hooks.sessionEnd, 'sessionEnd registered')
-  assert.equal(cfg.hooks.agentStop, undefined, 'agentStop stays cloud-only')
+  assert.ok(cfg.hooks.agentStop, 'agentStop registered: it closes the turn when the agent finishes answering')
   const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), EFFORT_GUARD_DEBUG: '', COPILOT_AGENT_PROMPT: '', GITHUB_COPILOT_API_TOKEN: '' }
   const call = (p, arg) => execFileSync('node', ['src/effort-guard.mjs', arg], { input: JSON.stringify(p), env, encoding: 'utf8' })
   call({ sessionId: 'prev0001', prompt: 'x' }, 'prompt')
@@ -1370,4 +1370,114 @@ test('H: sessionEnd closes the ending session\'s turn at once; the next prompt d
   call({ sessionId: '84af6645', reason: 'complete' }, 'end')
   const state = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8'))
   assert.equal(state.log.at(-1).session, '84af6645')
+})
+
+// --- Field check of 2026-12-04 (CSV of 4/12: late rows, probe reads) -------------------
+
+// Payloads as Copilot CLI sends them (sessionId, timestamp, cwd, toolName, toolArgs,
+// toolResult.resultType / textResultForLlm; errorOccurred has error + errorContext).
+const WT = 'C:\\work\\register-temporary-layer-agent'
+const at = hhmm => new Date(`2026-12-04T${hhmm}Z`)
+const hook = (event, payload, state, time, id, lane = 'cli', env = {}) =>
+  runHook(event, { sessionId: id, timestamp: time.getTime(), cwd: WT, ...payload }, state, 3, time, 8, lane, { session: { id, source: 'cli' }, env }).state
+
+test('A 4/12: a turn\'s row is written when it ends (agentStop), with its time, session and agent', () => {
+  let s = { ...emptyState(), started: true }
+  // cli-context-updater (session 42784d11) works 16:02–16:08, then the agent stops.
+  s = hook('prompt', { prompt: 'aggiorna il contesto' }, s, at('16:02:00'), '42784d11', 'cli', { CHAIN_AGENT: 'cli-context-updater' })
+  s = hook('tool', { toolName: 'edit', toolArgs: { path: `${WT}\\docs\\context.md` }, toolResult: { resultType: 'success', textResultForLlm: 'File updated' } }, s, at('16:08:00'), '42784d11')
+  const rows = s.log.length
+  // agentStop of another session does not close this turn.
+  assert.equal(hook('stop', {}, s, at('16:08:10'), '42d3cb0c').log.length, rows)
+  s = hook('stop', {}, s, at('16:08:30'), '42784d11')
+  assert.equal(s.log.length, rows + 1, 'row written at agentStop, not at the next prompt')
+  const row = s.log.at(-1)
+  assert.deepEqual([row.ts, row.session, row.agent, row.kind], ['2026-12-04T16:08:30.000Z', '42784d11', 'cli-context-updater', 'cli'])
+  // A late event that changes nothing does not reopen the closed turn as a row of its own.
+  s = hook('failure', { error: { message: 'rate limited', name: 'Error' }, errorContext: 'model_call' }, s, at('16:09:00'), '42784d11')
+  // cli-implementation (42d3cb0c) starts at 16:17: no row of 42784d11 with 16:17 any more.
+  s = hook('prompt', { prompt: 'implementa' }, s, at('16:17:08'), '42d3cb0c', 'cli', { CHAIN_AGENT: 'cli-implementation' })
+  assert.equal(s.log.length, rows + 1)
+  assert.equal(s.log.filter(e => e.session === '42784d11').length, 1)
+  assert.equal(s.turn.session, '42d3cb0c')
+  // A duplicate agentStop (hooks registered twice) logs nothing more.
+  s = hook('stop', {}, s, at('16:50:00'), '42d3cb0c')
+  assert.equal(s.log.at(-1).ts, '2026-12-04T16:50:00.000Z')
+  assert.equal(hook('stop', {}, s, at('16:50:01'), '42d3cb0c').log.length, s.log.length)
+})
+
+test('A 4/12: with no end event the row keeps the time of the turn\'s last event, not the flush time', () => {
+  let s = { ...emptyState(), started: true }
+  // The real updater (…4014ffbd96e) 16:55–17:02; hooks without agentStop/sessionEnd.
+  s = hook('prompt', { prompt: 'aggiorna il contesto' }, s, at('16:55:00'), 'a1b2-4014ffbd96e', 'cli', { CHAIN_AGENT: 'cli-context-updater' })
+  s = hook('tool', { toolName: 'view', toolArgs: { path: `${WT}\\docs\\context.md` }, toolResult: { resultType: 'success', textResultForLlm: '1. # Context' } }, s, at('16:58:00'), 'a1b2-4014ffbd96e')
+  s = hook('tool', { toolName: 'edit', toolArgs: { path: `${WT}\\docs\\context.md` }, toolResult: { resultType: 'success', textResultForLlm: 'File updated' } }, s, at('17:02:00'), 'a1b2-4014ffbd96e')
+  // Next prompt in this folder hours later, after a pause: the new turn is the gap one.
+  const later = at('19:40:00')
+  const view = newEpisode(s, { last: '2026-12-04T17:02:00.000Z', now: later, sessionId: 'ffff0001' })
+  s = runHook('prompt', { prompt: 'nuova coda' }, view, 3, later, 8, 'cli', { session: { id: 'ffff0001', source: 'cli' }, env: {} }).state
+  const row = s.log.at(-1)
+  assert.deepEqual([row.ts, row.session, row.agent, row.episode], ['2026-12-04T17:02:00.000Z', 'a1b2-4014ffbd96e', 'cli-context-updater', undefined])
+  assert.equal(s.turn.episode, 'gap', 'the gap belongs to the turn after the pause')
+  // Checkout principale: Agent session 17ee29d3 ends 10:00, its sessionEnd only arrives at
+  // 15:27 (window closed): the row says 10:00.
+  let a = { ...emptyState(), started: true }
+  a = hook('prompt', { prompt: 'pianifica' }, a, at('09:55:00'), '17ee29d3', 'agent')
+  a = hook('tool', { toolName: 'create', toolArgs: { path: 'C:\\work\\register-temporary-layer\\plan.md' }, toolResult: { resultType: 'success', textResultForLlm: 'Created file' } }, a, at('10:00:00'), '17ee29d3', 'agent')
+  a = hook('end', { reason: 'complete' }, a, at('15:27:00'), '17ee29d3', 'agent')
+  assert.deepEqual([a.log.at(-1).ts, a.log.at(-1).session, a.log.at(-1).kind], ['2026-12-04T10:00:00.000Z', '17ee29d3', 'agent'])
+})
+
+test('A 4/12 end to end: the user install registers agentStop and the hook writes the row at once', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-stop-'))
+  execFileSync('node', ['scripts/install.mjs', '--user'], { env: { ...process.env, COPILOT_HOME: home }, encoding: 'utf8' })
+  const cfg = JSON.parse(readFileSync(join(home, 'hooks', 'effort-guard.json'), 'utf8'))
+  assert.ok(cfg.hooks.agentStop && cfg.hooks.sessionEnd)
+  const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), EFFORT_GUARD_DEBUG: '', COPILOT_AGENT_PROMPT: '', GITHUB_COPILOT_API_TOKEN: '', CHAIN_AGENT: 'cli-context-updater' }
+  const call = (p, arg) => execFileSync('node', ['src/effort-guard.mjs', arg], { input: JSON.stringify(p), env, encoding: 'utf8' })
+  call({ sessionId: 'prev0001', timestamp: Date.now(), prompt: 'x' }, 'prompt')
+  call({ sessionId: '42784d11', timestamp: Date.now(), prompt: 'aggiorna' }, 'prompt')
+  call({ sessionId: '42784d11', timestamp: Date.now(), toolName: 'edit', toolArgs: { path: 'docs/context.md' }, toolResult: { resultType: 'success', textResultForLlm: 'File updated' } }, 'tool')
+  const before = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8')).log.length
+  assert.equal(call({ sessionId: '42784d11', timestamp: Date.now() }, 'stop'), '', 'nothing printed outside the cloud')
+  const log = JSON.parse(readFileSync(join(home, 'st', 'state.json'), 'utf8')).log
+  assert.equal(log.length, before + 1)
+  assert.deepEqual([log.at(-1).session, log.at(-1).agent], ['42784d11', 'cli-context-updater'])
+})
+
+test('B 4/12: probe reads of missing paths (view, errorOccurred, rg os error 2) do not make the turn struggling', () => {
+  const RT = 'C:\\work\\register-temporary-layer'
+  let s = { ...emptyState(), started: true }
+  s = hook('prompt', { prompt: 'implementa il task' }, s, at('15:40:00'), 'deee5739', 'agent')
+  // view of an optional file: postToolUse with resultType failure…
+  s = hook('tool', { toolName: 'view', toolArgs: { path: `${RT}\\.github\\pending-tasks\\facts.md` }, toolResult: { resultType: 'failure', textResultForLlm: `Path does not exist: ${RT}\\.github\\pending-tasks\\facts.md` } }, s, at('15:40:10'), 'deee5739', 'agent')
+  // …and the same failure again from errorOccurred, which names no tool.
+  s = hook('failure', { error: { message: `Path does not exist: ${RT}\\.github\\pending-tasks\\facts.md`, name: 'Error' }, errorContext: 'tool_execution', recoverable: true }, s, at('15:40:10'), 'deee5739', 'agent')
+  // rg on a folder that is not there (Windows, English and Italian messages).
+  s = hook('tool', { toolName: 'rg', toolArgs: { pattern: 'TemporaryLayer', path: `${RT}\\src\\legacy` }, toolResult: { resultType: 'failure', textResultForLlm: `rg: ${RT}\\src\\legacy: IO error for operation on ${RT}\\src\\legacy: The system cannot find the file specified. (os error 2)` } }, s, at('15:41:00'), 'deee5739', 'agent')
+  s = hook('tool', { toolName: 'rg', toolArgs: { pattern: 'Layer', path: `${RT}\\old` }, toolResult: { resultType: 'failure', textResultForLlm: `rg: ${RT}\\old: IO error for operation on ${RT}\\old: Impossibile trovare il percorso specificato. (os error 3)` } }, s, at('15:41:05'), 'deee5739', 'agent')
+  assert.equal(s.turn.struggled, false)
+  assert.equal(s.turn.missingReads, 4)
+  // The turn goes on normally.
+  s = hook('tool', { toolName: 'edit', toolArgs: { path: `${RT}\\src\\main\\java\\Layer.java` }, toolResult: { resultType: 'success', textResultForLlm: 'File updated' } }, s, at('15:43:00'), 'deee5739', 'agent')
+  s = hook('stop', {}, s, at('15:44:00'), 'deee5739', 'agent')
+  const row = s.log.at(-1)
+  assert.deepEqual([row.struggled, row.reason, row.missingReads, row.session], [false, null, 4, 'deee5739'])
+  // Real errors still count: an rg pattern error, a tool-less crash.
+  const t0 = { ...emptyState(), started: true }
+  assert.equal(onTool(t0, { toolName: 'rg', toolArgs: { pattern: '(' }, toolResult: { resultType: 'failure', textResultForLlm: 'rg: regex parse error: unclosed group' } }).turn.struggled, true)
+  assert.equal(onTool(t0, { error: { message: 'tool crashed', name: 'ToolError' }, errorContext: 'tool_execution' }, { failed: true }).turn.struggled, true)
+  assert.equal(isMissingRead('powershell', 'Get-Content : Cannot find path'), false, 'a shell is judged by its exit code')
+})
+
+test('A 4/12: doctor says when the installed hooks miss agentStop / sessionEnd', async () => {
+  const { endHooksMissing } = await import('../src/effort-guard.mjs')
+  const { formatDoctor } = await import('../src/report.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'eg-doc-'))
+  const file = join(dir, 'effort-guard.json')
+  writeFileSync(file, '﻿' + JSON.stringify({ version: 1, hooks: { userPromptSubmitted: [], postToolUse: [], sessionEnd: [] } }))
+  assert.deepEqual(endHooksMissing(file), ['agentStop'])
+  assert.deepEqual(endHooksMissing(join(dir, 'none.json')), [])
+  const out = formatDoctor({ nodeVersion: 'v22', hooksFile: file, hooksFound: true, missingEndHooks: ['agentStop'], stateDir: dir, stateExists: true, threshold: 3, debug: false, events: [], projects: [] })
+  assert.match(out, /agentStop not registered: .*Update the hooks/)
 })

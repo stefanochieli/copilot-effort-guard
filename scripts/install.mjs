@@ -81,10 +81,12 @@ const config = {
     postToolUse: hook('tool'),
     postToolUseFailure: hook('failure'),
     errorOccurred: hook('failure'),
-    // sessionEnd closes the session's open turn, so the last agent of a queue gets its
-    // row at once. Copilot cloud agent reads only the repository's .github/hooks (and
-    // only `bash`): there agentStop and sessionEnd also print a one-line report.
-    ...(user ? { sessionEnd: hook('end') } : { agentStop: hook('stop'), sessionEnd: hook('end') }),
+    // agentStop (the agent finished answering) and sessionEnd close the session's open
+    // turn, so each turn gets its row when it ends, not at the next prompt in the folder.
+    // Copilot cloud agent reads only the repository's .github/hooks (and only `bash`):
+    // there they print a one-line report instead.
+    agentStop: hook('stop'),
+    sessionEnd: hook('end'),
   },
 }
 writeFileSync(join(hooksDir, 'effort-guard.json'), JSON.stringify(config, null, 2) + '\n')

@@ -53,10 +53,20 @@ export const MISSING_PATH = [
   'no files matched',
   'non esiste',
   'impossibile trovare il percorso',
+  // rg on a folder or file that is not there: "IO error for operation on <path>: The
+  // system cannot find the file specified. (os error 2)" (os error 3: path not found).
+  '(os error 2)',
+  '(os error 3)',
+  'cannot find the file specified',
+  'cannot find the path specified',
+  'impossibile trovare il file',
 ]
 
+// errorOccurred (errorContext tool_execution) names no tool: a missing path in its
+// message is the same look-around, reported a second time without the tool.
 export function isMissingRead(tool, text) {
-  if (!READ_TOOL.test(String(tool ?? ''))) return false
+  const name = String(tool ?? '')
+  if (name !== '' && !READ_TOOL.test(name)) return false
   const t = String(text ?? '').slice(-TAIL).toLowerCase()
   return t !== '' && MISSING_PATH.some(s => t.includes(s))
 }
