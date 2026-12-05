@@ -320,7 +320,7 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
-const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia']
+const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia', 'lastAt']
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -502,7 +502,11 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
     calm === calmThreshold
       ? `effort-guard: ${calm} clean turns in a row. The task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.`
       : null
-  const entry = { ts: now.toISOString(), struggled, reason, streak }
+  // The row says when the turn ended: its last event (prompt or tool), not the moment it
+  // is written. A turn left open until the next prompt of the lane (no agentStop or
+  // sessionEnd seen) would otherwise carry that prompt's time, hours later.
+  const lastAt = state.turn.lastAt && Number.isFinite(Date.parse(state.turn.lastAt)) && Date.parse(state.turn.lastAt) <= now.getTime() ? state.turn.lastAt : null
+  const entry = { ts: lastAt ?? now.toISOString(), struggled, reason, streak }
   // Minutes of the longest silence inside the turn (see notePause): a pause or a PC
   // gone to sleep, not work.
   if (state.turn.pause) entry.pause = state.turn.pause
@@ -1019,20 +1023,24 @@ function progressLine(message) {
 }
 
 export function run(event, payload, state, threshold, now = new Date(), calmThreshold = DEFAULT_CALM, lane = null, { rules = errorRules(), session = null, cloud = false, env = process.env, chain = null, cwd = null } = {}) {
-  if (event === 'end' && !cloud) {
-    // The session is over: its open turn becomes a row now, not at the next prompt in
-    // this folder (the last agent of a queue may have none for hours). Only the turn of
-    // that session; the next prompt then finds it closed and logs nothing twice.
+  if ((event === 'end' || event === 'stop') && !cloud) {
+    // The agent finished answering (agentStop) or the session is over (sessionEnd): its
+    // open turn becomes a row now, not at the next prompt in this folder (the last agent
+    // of a queue may have none for hours). Only the turn of that session; the next prompt
+    // then finds it closed and logs nothing twice.
     const sid = session?.id && session.id !== '-' ? session.id : null
     const t = state.turn ?? {}
     const active = t.session || t.files?.length || t.runs || t.struggled || t.denied || t.missingReads
-    if (!active || t.ended || (sid && t.session && t.session !== sid)) return { state, stderr: null, stdout: null }
-    const closed = closeTurn(state, threshold, now, calmThreshold)
+    if (!active || t.ended || (sid && t.session && t.session !== sid)) return { state, stderr: null, stdout: null, progress: null }
+    // agentStop is the end of the turn: its time is the row's. sessionEnd can come much
+    // later (a session left open in VS Code): the row keeps the turn's last event.
+    const ending = event === 'stop' ? { ...state, turn: { ...t, lastAt: now.toISOString() } } : state
+    const closed = closeTurn(ending, threshold, now, calmThreshold)
     let next = { ...closed.state, turn: { struggled: false, reason: null, command: null, ended: true } }
     if (closed.logged && lane) next = { ...next, log: [...next.log.slice(0, -1), { ...next.log.at(-1), kind: lane }] }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     if (state.lastPromptKey) next = { ...next, lastPromptKey: state.lastPromptKey }
-    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null, closedAtEnd: Boolean(closed.logged) }
+    return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null, closedAtEnd: Boolean(closed.logged), progress: null }
   }
   if (event === 'stop' || event === 'end') {
     // Only the cloud agent gets a report: there the session log is the only place to see it.
@@ -1059,7 +1067,7 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     // A pause or a new session before this prompt: the episode starts with this turn, so
     // the row that says `gap` is the one that came after the pause, with its session.
     const episode = state.episode ?? null
-    if (sessionId || agent || plan || episode) next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}), ...(episode ? { episode } : {}) } }
+    next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}), ...(episode ? { episode } : {}), lastAt: now.toISOString() } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // Rework is decided by closeTurn from files and results, never from the prompt text.
     return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null }
@@ -1067,6 +1075,11 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
 
   if (event === 'tool' || event === 'failure') {
     let next = onTool(state, payload, { failed: event === 'failure', rules, cwd })
+    // A turn closed by agentStop/sessionEnd stays closed for events that change nothing
+    // (a model error, a late read): they do not reopen it as a row of its own.
+    if (next === state && state.turn.ended) return { state, stderr: null, stdout: null }
+    // When the turn last did something: the time of its row if it is closed late.
+    next = { ...next, turn: { ...next.turn, lastAt: now.toISOString() } }
     // A turn with no prompt of its own (after a reset, or a session whose prompt hook did
     // not run) still says whose work it is: the session of its first tool event.
     const sid = session?.id && session.id !== '-' ? session.id : null
@@ -1180,6 +1193,15 @@ function projectStates() {
   }
 }
 
+export function endHooksMissing(hooksFile) {
+  try {
+    const hooks = JSON.parse(readFileSync(hooksFile, 'utf8').replace(/^\uFEFF/, '')).hooks ?? {}
+    return ['agentStop', 'sessionEnd'].filter(k => !hooks[k])
+  } catch {
+    return []
+  }
+}
+
 function doctor() {
   const dir = stateDir()
   const hooksFile = join(copilotHome(), 'hooks', 'effort-guard.json')
@@ -1208,6 +1230,9 @@ function doctor() {
       nodeVersion: process.version,
       hooksFile,
       hooksFound: existsSync(hooksFile),
+      // Hooks installed before 0.21.0 miss agentStop (and before 0.20.4 sessionEnd): each
+      // turn then gets its row only at the next prompt of the folder.
+      missingEndHooks: endHooksMissing(hooksFile),
       duplicateHooks: existsSync(hooksFile) && existsSync(join(activeCwd, '.github', 'hooks', 'effort-guard.json')) ? join(activeCwd, '.github', 'hooks', 'effort-guard.json') : null,
       stateDir: dir,
       stateExists: existsSync(dir),
@@ -1306,11 +1331,8 @@ function main() {
   }
   debugDump(event, payload, input)
   const cloud = isCloud()
-  // agentStop reports to the cloud agent only; elsewhere it is a no-op. sessionEnd also
-  // closes the open turn of the session that ended (see run).
-  if (event === 'stop' && !cloud) {
-    return
-  }
+  // agentStop and sessionEnd close the open turn of their session (see run); in the
+  // cloud they print the one-line report instead.
   // A repository copy (.effort-guard-hooks/) exists for the cloud agent; on a machine that
   // also has the per-user install it would count every event twice, so it steps aside.
   if (!cloud && repoCopyShadowed()) {
