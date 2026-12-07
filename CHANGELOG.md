@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.20.6] — 2026-12-07
+
+### Altro
+
+- chore(deps): Bump the github-actions group across 1 directory with 5 updates (#41)
+- chore(deps): Bump org.junit.jupiter:junit-jupiter from 5.10.2 to 6.1.3 in /intellij-plugin (#73)
+- chore(deps): Bump org.jetbrains.intellij.platform from 2.5.0 to 2.20.1 in /intellij-plugin (#71)
+- chore(deps): Bump gradle-wrapper from 8.14.3 to 9.9.3 in /intellij-plugin (#95)
+
 ## [0.20.5] — 2026-12-05
 
 ### Correzioni
