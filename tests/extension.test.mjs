@@ -482,3 +482,15 @@ test('CSV group: a queue worktree is grouped with its project', () => {
   const csv = lib.toCsv([{ dir: 'x', state: { cwd: sibling, log: [{ ts: 't', struggled: false, streak: 0 }] } }])
   assert.equal(csv.trim().split('\n')[1].split(',').at(-5), main)
 })
+
+test('C 9/12: a pause inside a turn is named in the panel with its lane, agent and session', () => {
+  // Row 2026-12-09T14:30:04Z cli-context-updater d6da09e9 pause_min=128.
+  const log = [{ ts: '2026-12-09T13:00:00Z', struggled: false, kind: 'cli', session: 'aaaa0001' }, { ts: '2026-12-09T14:30:04Z', struggled: false, streak: 0, kind: 'cli', session: 'd6da09e9', agent: 'cli-context-updater', pause: 128 }]
+  const view = lib.computeView({ streak: 0, threshold: 3, turn: {}, log })
+  assert.deepEqual(view.pausedTurns, [{ ts: '2026-12-09T14:30:04Z', kind: 'CLI', session: 'd6da09e9', agent: 'cli-context-updater', pause: 128 }])
+  const html = lib.renderHtml(view)
+  assert.match(html, /<h4>Pauses inside turns<\/h4>/)
+  assert.match(html, /<li><b>pause 2h08m<\/b> \u00b7 CLI \u00b7 cli-context-updater \u00b7 d6da09e9 <span class="muted">turn ended \d\d\/12 \d\d:\d\d<\/span><\/li>/)
+  assert.match(html, /it is not the agent's work/)
+  assert.doesNotMatch(lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: log.slice(0, 1) })), /Pauses inside turns/)
+})
