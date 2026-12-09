@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.20.7] — 2026-12-09
+
+### Correzioni
+
+- close agent-window turns on the VS Code stop, forgive plan check scripts, name pauses in the panel (#110)
+
+### Altro
+
+- chore(deps): Bump org.jetbrains.kotlin.jvm in /intellij-plugin (#109)
+
 ## [0.20.6] — 2026-12-07
 
 ### Altro

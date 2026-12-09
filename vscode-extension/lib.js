@@ -463,6 +463,9 @@ function computeView(stateIn, fallbackThreshold = 3) {
     timeline: log.slice(-24).map(e => Boolean(e.struggled)),
     // Minutes of the longest pause inside each of those turns (0: none).
     pauses: log.slice(-24).map(e => (Number.isFinite(e.pause) && e.pause > 0 ? e.pause : 0)),
+    // The same turns, named: which lane, session and agent stood still and for how long,
+    // so a long turn is not read as the agent's work (newest first).
+    pausedTurns: log.slice(-24).filter(e => Number.isFinite(e.pause) && e.pause > 0).reverse().map(e => ({ ts: e.ts ?? null, kind: LANE_LABEL[e.kind] ?? null, session: e.session ?? null, agent: e.agent ?? null, pause: e.pause })),
     hint,
     session: state.session ?? null,
     kind,
@@ -511,6 +514,27 @@ function ageText(iso, now = Date.now()) {
 function minutesText(min) {
   const m = Math.round(Number(min) || 0)
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+}
+
+// '2026-12-09T14:30:04Z' -> '09/12 15:30' in the local time zone ('' when unreadable).
+function whenText(iso) {
+  const d = new Date(iso ?? '')
+  if (Number.isNaN(d.getTime())) return ''
+  const two = n => String(n).padStart(2, '0')
+  return `${two(d.getDate())}/${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+// One line per turn with a pause: "pause 2h08m · CLI · cli-context-updater · d6da09e9".
+function pausedTurnsHtml(turns) {
+  if (!turns?.length) return ''
+  const items = turns
+    .map(t => {
+      const who = [t.kind, t.agent, t.session].filter(Boolean).map(esc).join(' \u00b7 ')
+      const when = whenText(t.ts)
+      return `<li><b>pause ${esc(minutesText(t.pause))}</b>${who ? ` \u00b7 ${who}` : ''}${when ? ` <span class="muted">turn ended ${esc(when)}</span>` : ''}</li>`
+    })
+    .join('')
+  return `<h4>Pauses inside turns</h4><ul class="pauses">${items}</ul><div class="muted">The duration of these turns includes the pause: it is not the agent's work.</div>`
 }
 
 // --- Queue worktrees -------------------------------------------------------------------
@@ -740,6 +764,7 @@ ${qualityHtml(view)}
 <h4>Last turns</h4>
 <div class="timeline">${dots}</div>
 ${pauseNote}
+${pausedTurnsHtml(view.pausedTurns)}
 ${view.hint ? `<div class="hint">${esc(view.hint)}</div>` : ''}
 ${channelsHtml(view.channels)}
 ${sessions ? `<h4>Sessions in this folder${view.queue?.length ? ' and its queue' : ''}</h4><ul>${sessions}</ul><div class="muted">${esc(sessionsNote)}</div>` : ''}
@@ -796,4 +821,4 @@ function withHookLocation(current, dir) {
   return { ...base, [key ?? dir]: true }
 }
 
-module.exports = { projectGroup, minutesText, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
+module.exports = { projectGroup, minutesText, whenText, pausedTurnsHtml, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }

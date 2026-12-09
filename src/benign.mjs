@@ -80,6 +80,38 @@ export const REEDIT_IGNORE = ['.github/pending-tasks/']
 // of grep/diff/test/where in detect.mjs. Matched on the first word of the command.
 export const PROBE_COMMANDS = ['get-childitem', 'gci', 'ls', 'dir', 'test-path', 'get-item', 'stat']
 
+// Flow-control scripts of a plan queue (.github/scripts): their exit 1 is the verdict of
+// the check (a plan to reject, an anchor missing), the expected answer of a reviewer, not
+// the agent struggling. Matched on the script's file name anywhere in the command
+// (`node .github/scripts/validate-plan.mjs --strict`, `pwsh .github\scripts\lint-plans.ps1`);
+// `close-plan` only with its `check` sub-command. Only when the same command fails
+// CHECK_REPEAT times in one session does it count. Extendable per repository with
+// "checkScripts" in .effort-guard.json (file names without extension).
+export const CHECK_SCRIPTS = ['validate-plan', 'verify-plan-anchors', 'lint-plans', 'plan-risk', 'close-plan check']
+export const CHECK_REPEAT = 3
+
+export function isCheckScript(command, rules = errorRules()) {
+  const c = String(command ?? '').slice(0, 2000).toLowerCase()
+  if (!c) return false
+  return (rules.checks ?? CHECK_SCRIPTS).some(entry => {
+    const [name, ...sub] = entry.split(/\s+/)
+    let from = 0
+    for (;;) {
+      const i = c.indexOf(name, from)
+      if (i < 0) return false
+      from = i + 1
+      // The name must be a whole file name: after a path separator, a quote or a space,
+      // and followed by a script extension or the end of the word (a plan named validate-plan.md is not it).
+      const prev = i === 0 ? ' ' : c[i - 1]
+      const rest = c.slice(i + name.length)
+      if (!/[\s/\\"'`]/.test(prev) || !/^(?:\.(?:mjs|cjs|js|ts|ps1|sh|py|cmd|bat))?(?=$|[\s"'`;|&)])/.test(rest)) continue
+      if (!sub.length) return true
+      const args = rest.replace(/^(?:\.\w+)?["'`]?/, '').trim().split(/\s+/)
+      if (sub.every((w, k) => args[k] === w)) return true
+    }
+  })
+}
+
 function lower(list) {
   return (Array.isArray(list) ? list : []).filter(s => typeof s === 'string' && s.trim()).map(s => s.trim().toLowerCase())
 }
@@ -90,6 +122,7 @@ export function errorRules(config = {}) {
     benign: [...BENIGN_ERRORS, ...lower(config.benignErrors)],
     missing: MISSING_COMMAND,
     probes: [...PROBE_COMMANDS, ...lower(config.probeCommands)],
+    checks: [...CHECK_SCRIPTS, ...lower(config.checkScripts)],
     reeditIgnore: [...REEDIT_IGNORE, ...lower(config.reeditIgnore).map(s => s.replace(/\\/g, '/').replace(/^\.\//, ''))],
   }
 }
