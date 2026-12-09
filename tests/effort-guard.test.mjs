@@ -1261,8 +1261,8 @@ test('E2: a refused tool is counted as denied; a failed exit that ends the turn 
   assert.equal(s.log.at(-1).denied, 1)
   assert.equal(s.log.at(-1).struggled, false)
 
-  // Reviewer: validate-plan --strict exits 1 on a finding, then the session answers.
-  const check = { toolName: 'powershell', toolArgs: { command: 'node .github/scripts/validate-plan.mjs --strict' }, toolResult: { resultType: 'success', textResultForLlm: 'R1: step 3 has no test\n<exited with exit code 1>' } }
+  // A checker that is not a flow-control script (those: test "B 9/12") exits 1 on a finding, then the session answers.
+  const check = { toolName: 'powershell', toolArgs: { command: 'node tools/check-coverage.mjs --strict' }, toolResult: { resultType: 'success', textResultForLlm: 'R1: step 3 has no test\n<exited with exit code 1>' } }
   let r = { ...emptyState(), started: true }
   r = prompt2(r, 'rev00001', 'rivedi il piano')
   r = tool2(r, check)
@@ -1276,7 +1276,7 @@ test('E2: a refused tool is counted as denied; a failed exit that ends the turn 
   t = prompt2(t, 'rev00002', 'rivedi')
   t = tool2(t, check)
   t = tool2(t, edit2('plan.md'))
-  t = tool2(t, { ...check, toolArgs: { command: 'node .github/scripts/validate-plan.mjs' } })
+  t = tool2(t, { ...check, toolArgs: { command: 'node tools/check-coverage.mjs' } })
   t = prompt2(t, 'next0002', 'go')
   assert.equal(t.log.at(-1).struggled, true)
   // An earlier struggle in the turn is kept when the final exit is forgiven.
@@ -1480,4 +1480,95 @@ test('A 4/12: doctor says when the installed hooks miss agentStop / sessionEnd',
   assert.deepEqual(endHooksMissing(join(dir, 'none.json')), [])
   const out = formatDoctor({ nodeVersion: 'v22', hooksFile: file, hooksFound: true, missingEndHooks: ['agentStop'], stateDir: dir, stateExists: true, threshold: 3, debug: false, events: [], projects: [] })
   assert.match(out, /agentStop not registered: .*Update the hooks/)
+})
+
+// --- Field check of 2026-12-09 (CSV of 9/12, RTL: points A, B, C) --------------------
+
+// The agent window (copilot@vscode): prompts and tools arrive in the CLI format, with
+// COPILOT_HOME + COPILOT_CLI and no terminal; its stop arrives in the VS Code format
+// (hookEventName Stop, stopReason, stop_hook_active, transcript path).
+function agentWindowEnv(dir) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['TERM_PROGRAM', 'WT_SESSION', 'TERM_SESSION_ID', 'COPILOT_WORKSPACE_PATH', 'COPILOT_WORKSPACE_NAME', 'COPILOT_AGENT_PROMPT', 'GITHUB_COPILOT_API_TOKEN', 'VSCODE_GIT_IPC_HANDLE', 'ELECTRON_RUN_AS_NODE', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'CHAIN_AGENT', 'CHAIN_PLAN'].includes(k)))
+  return Object.assign(env, { EFFORT_GUARD_DIR: dir, COPILOT_CLI: '1', COPILOT_HOME: dir, EFFORT_GUARD_DEBUG: '', EFFORT_GUARD_AGENT: 'implementation-planner' })
+}
+
+test('A 9/12: the VS Code stop of an agent-window session closes its turn in the Agent lane, at the stop time', () => {
+  for (const stopShape of [
+    sid => ({ hookEventName: 'Stop', sessionId: sid, timestamp: Date.now(), cwd: process.cwd(), stopReason: 'end_turn', stop_hook_active: false, transcriptPath: 'C:\\Users\\me\\AppData\\Roaming\\Code\\User\\workspaceStorage\\x\\transcript.jsonl' }),
+    sid => ({ hook_event_name: 'Stop', session_id: sid, timestamp: new Date().toISOString(), cwd: process.cwd(), stop_hook_active: false, transcript_path: '/tmp/transcript.jsonl' }),
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'eg-stop9-'))
+    const env = agentWindowEnv(dir)
+    const call = (payload, arg) => execFileSync('node', ['src/effort-guard.mjs', arg], { input: JSON.stringify(payload), env, encoding: 'utf8' })
+    const sid = 'b7c1-9e02-deee5739'
+    call({ sessionId: 'prev0001', timestamp: Date.now(), prompt: 'x' }, 'prompt')
+    call({ sessionId: sid, timestamp: Date.now(), prompt: 'rendi eseguibile plan-aml-1802-bis-legami.md' }, 'prompt')
+    call({ sessionId: sid, timestamp: Date.now(), toolName: 'edit', toolArgs: { path: 'plan-aml-1802-bis-legami.md' }, toolResult: { resultType: 'success', textResultForLlm: 'File updated' } }, 'tool')
+    const before = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
+    assert.ok(before.lanes.agent, 'prompts and tools are in the Agent lane')
+    const rows = before.log.length
+    const t0 = Date.now()
+    // The hook file names it agentStop; VS Code sends its own event name in the payload.
+    assert.equal(call(stopShape(sid), 'stop'), '')
+    const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
+    assert.equal(state.log.length, rows + 1, 'row written at the stop, not at the next session')
+    const row = state.log.at(-1)
+    assert.deepEqual([row.kind, row.session, row.agent], ['agent', 'deee5739', 'implementation-planner'])
+    assert.ok(Math.abs(Date.parse(row.ts) - t0) < 5000, `row at the stop time, got ${row.ts}`)
+    assert.equal(state.lanes.chat, undefined, 'the stop did not open a Chat lane')
+    assert.equal(state.lanes.agent.turn.ended, true)
+    // The next session in the folder logs nothing more for deee5739.
+    call({ sessionId: 'next0009', timestamp: Date.now(), prompt: 'altro piano' }, 'prompt')
+    assert.equal(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).log.filter(e => e.session === 'deee5739').length, 1)
+  }
+})
+
+test('A 9/12: a turn left open by an older version is logged at its lane\'s last event, not at the flush', () => {
+  // The planner's last turn of 4/12 (lane last event 15:45Z) is closed by the first prompt
+  // of 9/12 09:40: it must say 4/12 15:45, not 9/12 09:40.
+  const view = { turn: { struggled: false, reason: null, command: null, session: 'deee5739', files: ['plan.md'] }, streak: 0, calm: 2, started: true, log: [{ ts: '2026-12-04T15:00:00.000Z', struggled: false, streak: 0, kind: 'agent' }], last: '2026-12-04T15:45:12.000Z' }
+  const now = new Date('2026-12-09T09:40:25Z')
+  const s = runHook('prompt', { prompt: 'nuova chat' }, newEpisode(view, { last: view.last, now, sessionId: 'a0b1c2d3' }), 3, now, 8, 'agent', { session: { id: 'a0b1c2d3', source: 'copilot@vscode' }, env: {} }).state
+  assert.deepEqual([s.log.at(-1).ts, s.log.at(-1).session, s.log.at(-1).kind], ['2026-12-04T15:45:12.000Z', 'deee5739', 'agent'])
+  // The turn's own last event still wins when it has one.
+  const own = closeTurn({ ...view, turn: { ...view.turn, lastAt: '2026-12-04T15:44:00.000Z' } }, 3, now)
+  assert.equal(own.state.log.at(-1).ts, '2026-12-04T15:44:00.000Z')
+})
+
+test('B 9/12: exit 1 of the plan flow-control scripts is a verdict, not a struggle, until the same command fails 3 times in the session', async () => {
+  const { isCheckScript } = await import('../src/benign.mjs')
+  for (const c of ['node .github/scripts/validate-plan.mjs --strict .github/plans/plan-x.md', 'node .github\\scripts\\verify-plan-anchors.mjs plan.md', 'pwsh -File .github/scripts/lint-plans.ps1', 'node .github/scripts/plan-risk.mjs plan.md', 'node .github/scripts/close-plan.mjs check plan.md']) assert.equal(isCheckScript(c), true, c)
+  for (const c of ['node .github/scripts/close-plan.mjs apply plan.md', 'cat validate-plan.md', 'node scripts/my-validate-plan.mjs', 'mvn test']) assert.equal(isCheckScript(c), false, c)
+  // Extendable per repository.
+  assert.equal(isCheckScript('node tools/check-deps.mjs', errorRules({ checkScripts: ['check-deps'] })), true)
+
+  // 854cd38e (cli-plan-reviewer, 9/12 10:42): both checks exit 1 on a plan with no MODIFICHE.
+  const ps = (command, out) => ({ toolName: 'powershell', toolArgs: { command, description: 'Validate plan' }, toolResult: { resultType: 'success', textResultForLlm: `${out}\n<exited with exit code 1>` } })
+  const validate = ps('node .github/scripts/validate-plan.mjs --strict .github/plans/plan-aml-1802.md', 'ERROR: sezione MODIFICHE assente')
+  const anchors = ps('node .github/scripts/verify-plan-anchors.mjs .github/plans/plan-aml-1802.md', 'Nessuna ancora da verificare: MODIFICHE vuota')
+  let s = { ...emptyState(), started: true }
+  s = prompt2(s, '854cd38e', 'rivedi il piano')
+  s = tool2(s, validate)
+  assert.equal(s.turn.struggled, false)
+  s = tool2(s, anchors)
+  s = tool2(s, { toolName: 'view', toolArgs: { path: 'plan.md' }, toolResult: { resultType: 'success', textResultForLlm: '1. # Piano' } })
+  s = prompt2(s, '854cd38e', 'ricontrolla')
+  const row = s.log.at(-1)
+  assert.deepEqual([row.struggled, row.reason, row.cleared, row.checkExits], [false, null, undefined, 2])
+
+  // The same command failing a second and a third time in the same session: the third counts.
+  s = tool2(s, validate)
+  assert.equal(s.turn.struggled, false, 'second failure: still a verdict')
+  s = prompt2(s, '854cd38e', 'ancora')
+  s = tool2(s, validate)
+  assert.deepEqual([s.turn.struggled, s.turn.reason], [true, 'exit_code'])
+  s = prompt2(s, 'next0001', 'go')
+  assert.deepEqual([s.log.at(-1).struggled, s.log.at(-1).reason, s.log.at(-1).cleared], [true, 'exit_code', undefined], 'not forgiven as a final exit either')
+
+  // Another session starts its own count.
+  s = tool2(s, validate)
+  assert.equal(s.turn.struggled, false)
+  // An ordinary script's exit 1 is still a struggle.
+  s = tool2(s, ps('node .github/scripts/build-index.mjs', 'TypeError: x is undefined'))
+  assert.equal(s.turn.struggled, true)
 })

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignoresExitCode, testVerdict, printsTestRun, stillRunning } from './detect.mjs'
-import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead, isDenied } from './benign.mjs'
+import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead, isDenied, isCheckScript, CHECK_REPEAT } from './benign.mjs'
 import { formatDoctor, renderBar } from './report.mjs'
 import { redact, clip } from './redact.mjs'
 import { isEditTool, editedFiles, qualitySummary } from './quality.mjs'
@@ -232,7 +232,7 @@ export function touchSession(sessions, session, now = new Date(), limit = 5) {
 // last, so older extensions keep working.
 export const LANES = ['agent', 'chat', 'cli', 'app']
 const LANE_NAME = { agent: 'Agent', chat: 'Chat', cli: 'CLI', app: 'App' }
-const LANE_KEYS = ['turn', 'streak', 'calm', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId']
+const LANE_KEYS = ['turn', 'streak', 'calm', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId', 'checkFails']
 
 // A new episode starts after a pause (no hook of this lane for gapMinutes) or, when
 // asked for, when another session takes over the lane: the streak starts from zero,
@@ -320,7 +320,7 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
-const TURN_KEYS = ['runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia', 'lastAt']
+const TURN_KEYS = ['checkExits', 'runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia', 'lastAt']
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -427,6 +427,24 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
   const counters = Object.fromEntries(TURN_KEYS.filter(k => state.turn[k] !== undefined && k !== 'finalExit').map(k => [k, state.turn[k]]))
   const keep = { files: state.turn.files, tests: state.turn.tests, ...(state.turn.rerun ? { rerun: state.turn.rerun } : {}), ...counters, ...shellTrack, ...(missing || state.turn.missing ? { missing: true } : {}), ...quality }
 
+  // A flow-control script (validate-plan, verify-plan-anchors, …) exiting 1 gave its
+  // verdict: not a struggle, until the same command fails CHECK_REPEAT times in the same
+  // session (counted across its turns, kept per lane in `checkFails`).
+  let repeatedCheck = false
+  if (reason && reason !== 'test_failure_pattern' && isShell && !testRun && kept && isCheckScript(command, rules)) {
+    const owner = state.turn.session ?? null
+    const prev = state.checkFails && (state.checkFails.s ?? null) === owner && state.checkFails.c && typeof state.checkFails.c === 'object' ? state.checkFails.c : {}
+    const n = (Number(prev[kept]) || 0) + 1
+    state = { ...state, checkFails: { s: owner, c: Object.fromEntries([...Object.entries(prev).filter(([k]) => k !== kept), [kept, n]].slice(-20)) } }
+    if (n < CHECK_REPEAT) {
+      reason = null
+      keep.checkExits = (state.turn.checkExits ?? 0) + 1
+    } else {
+      reason = 'exit_code'
+      repeatedCheck = true
+    }
+  }
+
   if (!reason) {
     // Red then green in the same turn (TDD, or a fix that worked) is not a struggle.
     // EFFORT_GUARD_RED_GREEN=0 turns this off.
@@ -442,7 +460,7 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
   // A non-zero exit (not a test run) is provisional: if nothing else runs after it and
   // the turn ends there, it was the answer of a check (validate-plan --strict finding a
   // problem), not a struggle. closeTurn restores what the turn was before it.
-  const finalExit = finalReason === 'exit_code' ? { prior: state.turn.finalExit ? state.turn.finalExit.prior : state.turn.struggled ? { reason: state.turn.reason, command: state.turn.command, test: state.turn.test } : null } : undefined
+  const finalExit = finalReason === 'exit_code' && !repeatedCheck ? { prior: state.turn.finalExit ? state.turn.finalExit.prior : state.turn.struggled ? { reason: state.turn.reason, command: state.turn.command, test: state.turn.test } : null } : undefined
 
   return {
     ...state,
@@ -505,7 +523,10 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   // The row says when the turn ended: its last event (prompt or tool), not the moment it
   // is written. A turn left open until the next prompt of the lane (no agentStop or
   // sessionEnd seen) would otherwise carry that prompt's time, hours later.
-  const lastAt = state.turn.lastAt && Number.isFinite(Date.parse(state.turn.lastAt)) && Date.parse(state.turn.lastAt) <= now.getTime() ? state.turn.lastAt : null
+  // A turn opened by an older version has no lastAt: the lane's last event is the next
+  // best time (a turn of 4/12 closed on 9/12 kept 9/12 09:40 before this).
+  const notAfterNow = t => (t && Number.isFinite(Date.parse(t)) && Date.parse(t) <= now.getTime() ? t : null)
+  const lastAt = notAfterNow(state.turn.lastAt) ?? notAfterNow(state.last)
   const entry = { ts: lastAt ?? now.toISOString(), struggled, reason, streak }
   // Minutes of the longest silence inside the turn (see notePause): a pause or a PC
   // gone to sleep, not work.
@@ -517,6 +538,8 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   // session that changed nothing has none, and then no re-edits either.
   if (files?.length) entry.files = files.length
   if (state.turn.denied) entry.denied = state.turn.denied
+  // Exits of flow-control scripts read as a verdict, not as a struggle (see onTool).
+  if (state.turn.checkExits) entry.checkExits = state.turn.checkExits
   if (tests) entry.tests = tests
   // Who ran the turn: the session and agent of the prompt that opened it, not of the
   // prompt that closes it (in a queue that is the next agent).
@@ -569,6 +592,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
       // Handed to the model with the warning: the last red run's narrower command.
       pendingRerun: warning ? (state.turn.rerun ?? null) : null,
       recentFiles,
+      ...(state.checkFails ? { checkFails: state.checkFails } : {}),
     },
     warning,
     notice,
@@ -1349,8 +1373,14 @@ function main() {
     // A session that already showed itself as Chat stays Chat: its prompt events carry no
     // tool name, so on their own they would look like the CLI and split one conversation
     // over two lanes.
+    // The same goes for the agent window (copilot@vscode): its prompts and tools come in
+    // the CLI format, but its stop event comes in the VS Code format (hookEventName,
+    // stop_hook_active, transcript path), which alone reads as the classic Chat. Without
+    // this the stop went to the Chat lane, found no open turn there, and the Agent turn
+    // stayed open until the next session in the folder (Stefano's CSV of 2026-12-09).
+    // An end event (agentStop, sessionEnd) always belongs to the lane its session worked in.
     const known = session.id === '-' ? null : (before.sessions ?? []).find(x => x.id === session.id)
-    if (CHAT_SOURCES.includes(known?.source) && !CHAT_SOURCES.includes(session.source)) session.source = known.source
+    if (known?.source && known.source !== session.source && (CHAT_SOURCES.includes(known.source) || event === 'stop' || event === 'end')) session.source = known.source
     const lane = laneOf(session.source)
     const now = new Date()
     // The pause is measured on prompts only: a long build inside a turn is not a pause.
