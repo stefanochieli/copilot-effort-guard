@@ -616,6 +616,26 @@ function queueSessions(projects, worktrees, limit = 5) {
   return out.slice(0, limit)
 }
 
+// "last hook" of each lane counts the queue worktrees too: the queue runs in its own
+// folder (its own state), so the main folder's lane can look 50 minutes idle while the
+// queue's agent worked 14 minutes ago. Only the time changes (`viaQueue` says so); the
+// streak and the turn of the lane stay those of the main folder.
+function withQueueActivity(view, projects, worktrees) {
+  if (!view || !Array.isArray(view.lanes) || !view.lanes.length) return view
+  const newest = {}
+  for (const wt of worktrees ?? []) {
+    for (const p of projects ?? []) {
+      if (!p.state?.cwd || !isInside(p.state.cwd, wt.folder)) continue
+      for (const k of LANE_KEYS) {
+        const t = p.state.lanes?.[k]?.last
+        if (t && (!newest[k] || String(t) > newest[k])) newest[k] = t
+      }
+    }
+  }
+  const lanes = view.lanes.map(l => (newest[l.kind] && String(newest[l.kind]) > String(l.last ?? '') ? { ...l, last: newest[l.kind], viaQueue: true } : l))
+  return { ...view, lanes }
+}
+
 // Bar chart (inline SVG) of the turns per day: struggling turns in red on top of the clean ones.
 function historySvg(history) {
   const max = Math.max(1, ...history.map(h => h.turns))
@@ -707,7 +727,7 @@ function renderHtml(view, now = Date.now()) {
   const sessionsNote = `${kinds.length > 1 ? `${kinds.join(', ').replace(/, ([^,]*)$/, ' and $1')} have separate streaks in each folder; sessions of the same kind share theirs.` : 'Sessions of the same kind share one streak in each folder.'}${view.queue?.length ? ' Queue sessions run in their own worktree and keep their own streaks.' : ''}`
   const lanes = (view.lanes ?? []).length
     ? `<h4>${view.lanes.length > 1 ? view.lanes.map(l => l.label).join(', ').replace(/, ([^,]*)$/, ' and $1') : 'Lanes'}</h4><div class="lanes">${view.lanes
-        .map(l => `<div class="lane" style="--l:${LEVEL_HEX[l.level]}"><b>${esc(l.label)}</b> <span class="muted">${esc(LEVEL_LABEL[l.level])}</span><div class="mini">${Array.from({ length: view.segments }, (_, i) => `<span class="${i < Math.min(l.streak, view.segments) ? 'on' : ''}"></span>`).join('')}</div><span class="muted">${l.streak}/${view.threshold} in a row${l.struggling ? ' \u00b7 turn struggling' : ''}<br>last hook ${esc(ageText(l.last, now))}</span></div>`)
+        .map(l => `<div class="lane" style="--l:${LEVEL_HEX[l.level]}"><b>${esc(l.label)}</b> <span class="muted">${esc(LEVEL_LABEL[l.level])}</span><div class="mini">${Array.from({ length: view.segments }, (_, i) => `<span class="${i < Math.min(l.streak, view.segments) ? 'on' : ''}"></span>`).join('')}</div><span class="muted">${l.streak}/${view.threshold} in a row${l.struggling ? ' \u00b7 turn struggling' : ''}<br>last hook ${esc(ageText(l.last, now))}${l.viaQueue ? ' (queue)' : ''}</span></div>`)
         .join('')}</div>`
     : ''
   return `<!doctype html>
@@ -821,4 +841,4 @@ function withHookLocation(current, dir) {
   return { ...base, [key ?? dir]: true }
 }
 
-module.exports = { projectGroup, minutesText, whenText, pausedTurnsHtml, queueWorktrees, queueSessions, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
+module.exports = { projectGroup, minutesText, whenText, pausedTurnsHtml, queueWorktrees, queueSessions, withQueueActivity, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
