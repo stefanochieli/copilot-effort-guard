@@ -425,6 +425,21 @@ test('queue worktrees: a `<folder>-agent` sibling or an agent/queue-* worktree s
   assert.match(html, /Agent \/ q1 <span class="tag" title="[^"]*">queue \u00b7 register-temporary-layer-agent<\/span>/)
   assert.match(html, /Queue sessions run in their own worktree/)
   assert.deepEqual(lib.queueWorktrees(join(base, 'missing')), [])
+  // "last hook" of a lane counts the queue worktree's activity too (the queue has its own state).
+  const lanesOf = last => ({ turn: { struggled: false }, streak: 0, calm: 1, last })
+  const mainState = { cwd: main, threshold: 3, lanes: { cli: lanesOf('2026-12-02T10:00:00Z'), agent: lanesOf('2026-12-02T11:30:00Z') } }
+  const queueProjects = [
+    { dir: 'a', state: mainState },
+    { dir: 'b', state: { cwd: sibling, lanes: { cli: lanesOf('2026-12-02T11:46:00Z'), agent: lanesOf('2026-12-02T09:00:00Z') } } },
+    { dir: 'd', state: { cwd: plain, lanes: { cli: lanesOf('2026-12-02T12:00:00Z') } } },
+  ]
+  const merged = lib.withQueueActivity(lib.computeView(mainState), queueProjects, wts)
+  const byKind = Object.fromEntries(merged.lanes.map(l => [l.kind, l]))
+  assert.equal(byKind.cli.last, '2026-12-02T11:46:00Z')
+  assert.equal(byKind.cli.viaQueue, true)
+  assert.equal(byKind.agent.last, '2026-12-02T11:30:00Z', 'an older queue hook changes nothing')
+  assert.equal(byKind.agent.viaQueue, undefined)
+  assert.match(lib.renderHtml(merged, Date.parse('2026-12-02T12:00:00Z')), /last hook 14 min ago \(queue\)/)
 })
 
 test('payload capture: the flag file switches the hooks, the summary command runs the hook script', async () => {
