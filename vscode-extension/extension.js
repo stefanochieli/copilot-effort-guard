@@ -34,13 +34,14 @@ function refresh() {
   const found = lib.findState(projects, folders)
   const state = found?.state ?? null
   currentDir = found?.dir ?? null
-  const view = lib.computeView(state, threshold)
+  let view = lib.computeView(state, threshold)
   // The queue worktrees next to the open folders: looked up once a minute, like the hooks.
   if (!queues || Date.now() - queuesCheckedAt > 60000 || queuesFor !== folders.join('|')) {
     queues = folders.flatMap(f => lib.queueWorktrees(f))
     queuesCheckedAt = Date.now()
     queuesFor = folders.join('|')
   }
+  view = lib.withQueueActivity(view, projects, queues)
   view.queue = lib.queueSessions(projects, queues)
   // Checking the installed hooks reads files: once a minute is enough.
   if (!hooks || Date.now() - hooksCheckedAt > 60000) {
