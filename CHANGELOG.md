@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.8] — 2026-12-14
+
+### Correzioni
+
+- lane 'last hook' counts the queue worktree sessions (#112)
+
 ## [0.20.7] — 2026-12-09
 
 ### Correzioni
