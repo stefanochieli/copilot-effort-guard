@@ -198,7 +198,7 @@ export function emptyState() {
 // Starts the evaluation again (after changing model or thinking effort): clears the
 // streaks and the pending turn, keeps the history of past turns.
 // Who runs the open turn: kept by a reset, so the row it becomes still names its session.
-const TURN_IDENTITY = ['session', 'agent', 'plan', 'episode']
+const TURN_IDENTITY = ['session', 'agent', 'plan', 'episode', 'gapMin']
 export function turnIdentity(turn) {
   return Object.fromEntries(TURN_IDENTITY.filter(k => turn?.[k] !== undefined && turn?.[k] !== null).map(k => [k, turn[k]]))
 }
@@ -245,7 +245,8 @@ export function newEpisode(view, { last, now = new Date(), gapMinutes = DEFAULT_
   const bySession = resetOnSession && sessionId && sessionId !== '-' && view.sessionId && view.sessionId !== sessionId
   const next = sessionId && sessionId !== '-' ? { ...view, sessionId } : view
   if (!byGap && !bySession) return next
-  return { ...next, streak: 0, pendingWarning: null, pendingRerun: null, episode: byGap ? 'gap' : 'session' }
+  // For a gap, the minutes of silence before the prompt (CSV gap_min), so `gap` can be checked.
+  return { ...next, streak: 0, pendingWarning: null, pendingRerun: null, episode: byGap ? 'gap' : 'session', ...(byGap ? { gapMin: Math.round(idle / 60_000) } : {}) }
 }
 
 // A pause inside a turn: two tool events of the same lane more than `minutes` apart
@@ -320,7 +321,7 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
-const TURN_KEYS = ['checkExits', 'runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'ended', 'testsVia', 'lastAt']
+const TURN_KEYS = ['checkExits', 'runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'gapMin', 'ended', 'testsVia', 'lastAt']
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -550,6 +551,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if (state.turn.missingReads) entry.missingReads = state.turn.missingReads
   // A new episode (pause, other session): it starts with this turn.
   if (state.turn.episode) entry.episode = state.turn.episode
+  if (state.turn.gapMin) entry.gapMin = state.turn.gapMin
   // Re-edits: files of earlier turns of the session edited again, plus files edited
   // again after a red test run inside this turn.
   const again = new Set([...reedits(files, state.recentFiles, turnSession), ...(state.turn.fixed ?? [])]).size
@@ -1091,7 +1093,8 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     // A pause or a new session before this prompt: the episode starts with this turn, so
     // the row that says `gap` is the one that came after the pause, with its session.
     const episode = state.episode ?? null
-    next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}), ...(episode ? { episode } : {}), lastAt: now.toISOString() } }
+    const gapMin = state.gapMin ?? null
+    next = { ...next, turn: { ...next.turn, ...(sessionId ? { session: sessionId } : {}), ...(agent ? { agent } : {}), ...(plan ? { plan } : {}), ...(episode ? { episode } : {}), ...(gapMin ? { gapMin } : {}), lastAt: now.toISOString() } }
     if (state.sessionId) next = { ...next, sessionId: state.sessionId }
     // Rework is decided by closeTurn from files and results, never from the prompt text.
     return { state: next, stderr: closed.warning, stdout: null, notice: closed.notice, reworkOf: closed.reworkOf ?? null }
