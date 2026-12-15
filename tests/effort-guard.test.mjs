@@ -581,6 +581,8 @@ test('a pause longer than gapMinutes starts a new episode: the streak restarts f
   assert.equal(after.streak, 0)
   assert.equal(after.pendingWarning, null)
   assert.equal(after.episode, 'gap')
+  assert.equal(after.gapMin, 1395, 'minutes of silence before the prompt')
+  assert.equal(newEpisode(view, { last: '2026-11-13T08:50:00Z', now, gapMinutes: 30 }).gapMin, undefined)
   assert.equal(newEpisode(view, { last: '2026-11-13T08:50:00Z', now, gapMinutes: 30 }).streak, 2)
   assert.equal(newEpisode(view, { last: '2026-11-12T09:57:00Z', now, gapMinutes: 0 }).streak, 2, '0 turns it off')
   assert.equal(newEpisode(view, { last: undefined, now }).streak, 2)
@@ -591,7 +593,7 @@ test('a pause longer than gapMinutes starts a new episode: the streak restarts f
   assert.equal(closed.state.log.at(-1).episode, undefined)
   assert.equal(closed.stderr, null)
   const next = runHook('prompt', { prompt: 'again' }, closed.state, 3, now, 8, 'cli', { session: { id: 'new00001', source: 'cli' } })
-  assert.deepEqual([next.state.log.at(-1).episode, next.state.log.at(-1).session], ['gap', 'new00001'])
+  assert.deepEqual([next.state.log.at(-1).episode, next.state.log.at(-1).session, next.state.log.at(-1).gapMin], ['gap', 'new00001', 1395])
 })
 
 test('a session change resets the streak only when resetOnSessionChange is on', () => {
@@ -1571,4 +1573,26 @@ test('B 9/12: exit 1 of the plan flow-control scripts is a verdict, not a strugg
   // An ordinary script's exit 1 is still a struggle.
   s = tool2(s, ps('node .github/scripts/build-index.mjs', 'TypeError: x is undefined'))
   assert.equal(s.turn.struggled, true)
+})
+
+// Human gate (Stefano, 2026-12-15): the choice of model and thinking effort belongs to the
+// person. Whatever reaches the model (additionalContext) never asks it to change either,
+// and the hooks never set one themselves.
+import { modelAdvice, withRerun } from '../src/effort-guard.mjs'
+
+test('human gate: text for the model never mentions model or effort changes', () => {
+  const forbidden = /\b(model|effort|reasoning|thinking)\b/i
+  for (const cloud of [false, true]) {
+    for (const level of [1, 2]) {
+      const text = withRerun(modelAdvice(level, { what: '3 turns in a row ended with failing commands or tests.', cloud }), 'mvn -q test')
+      assert.doesNotMatch(text.replace(/^effort-guard:/, ''), forbidden, `level ${level}, cloud ${cloud}`)
+    }
+  }
+})
+
+test('human gate: no source file of the hooks switches model or effort by itself', () => {
+  for (const f of ['effort-guard.mjs', 'rerun.mjs', 'cloud-hooks.mjs']) {
+    const code = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(code, /--model\b|--effort\b|setModel|switchModel|set_model|reasoning_effort\s*[:=]/, f)
+  }
 })

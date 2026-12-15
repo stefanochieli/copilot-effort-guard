@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.20.9] — 2026-12-15
+
+### Novità
+
+- add gap_min column and human-gate tests (#115)
+
+### Altro
+
+- chore(deps): Bump gradle-wrapper from 9.9.3 to 9.9.4 in /intellij-plugin (#114)
+
 ## [0.20.8] — 2026-12-14
 
 ### Correzioni
