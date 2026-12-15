@@ -581,6 +581,8 @@ test('a pause longer than gapMinutes starts a new episode: the streak restarts f
   assert.equal(after.streak, 0)
   assert.equal(after.pendingWarning, null)
   assert.equal(after.episode, 'gap')
+  assert.equal(after.gapMin, 1395, 'minutes of silence before the prompt')
+  assert.equal(newEpisode(view, { last: '2026-11-13T08:50:00Z', now, gapMinutes: 30 }).gapMin, undefined)
   assert.equal(newEpisode(view, { last: '2026-11-13T08:50:00Z', now, gapMinutes: 30 }).streak, 2)
   assert.equal(newEpisode(view, { last: '2026-11-12T09:57:00Z', now, gapMinutes: 0 }).streak, 2, '0 turns it off')
   assert.equal(newEpisode(view, { last: undefined, now }).streak, 2)
@@ -591,7 +593,7 @@ test('a pause longer than gapMinutes starts a new episode: the streak restarts f
   assert.equal(closed.state.log.at(-1).episode, undefined)
   assert.equal(closed.stderr, null)
   const next = runHook('prompt', { prompt: 'again' }, closed.state, 3, now, 8, 'cli', { session: { id: 'new00001', source: 'cli' } })
-  assert.deepEqual([next.state.log.at(-1).episode, next.state.log.at(-1).session], ['gap', 'new00001'])
+  assert.deepEqual([next.state.log.at(-1).episode, next.state.log.at(-1).session, next.state.log.at(-1).gapMin], ['gap', 'new00001', 1395])
 })
 
 test('a session change resets the streak only when resetOnSessionChange is on', () => {
