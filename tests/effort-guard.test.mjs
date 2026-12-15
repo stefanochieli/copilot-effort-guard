@@ -1574,3 +1574,25 @@ test('B 9/12: exit 1 of the plan flow-control scripts is a verdict, not a strugg
   s = tool2(s, ps('node .github/scripts/build-index.mjs', 'TypeError: x is undefined'))
   assert.equal(s.turn.struggled, true)
 })
+
+// Human gate (Stefano, 2026-12-15): the choice of model and thinking effort belongs to the
+// person. Whatever reaches the model (additionalContext) never asks it to change either,
+// and the hooks never set one themselves.
+import { modelAdvice, withRerun } from '../src/effort-guard.mjs'
+
+test('human gate: text for the model never mentions model or effort changes', () => {
+  const forbidden = /\b(model|effort|reasoning|thinking)\b/i
+  for (const cloud of [false, true]) {
+    for (const level of [1, 2]) {
+      const text = withRerun(modelAdvice(level, { what: '3 turns in a row ended with failing commands or tests.', cloud }), 'mvn -q test')
+      assert.doesNotMatch(text.replace(/^effort-guard:/, ''), forbidden, `level ${level}, cloud ${cloud}`)
+    }
+  }
+})
+
+test('human gate: no source file of the hooks switches model or effort by itself', () => {
+  for (const f of ['effort-guard.mjs', 'rerun.mjs', 'cloud-hooks.mjs']) {
+    const code = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(code, /--model\b|--effort\b|setModel|switchModel|set_model|reasoning_effort\s*[:=]/, f)
+  }
+})
