@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { cloudCommand, cloudHookConfig } from '../src/cloud-hooks.mjs'
 import { sha256Hex, commitOfTag, resolvePins } from '../src/cloud-pins.mjs'
 
+// The generated command runs in the Linux cloud sandbox: its shell tests need a POSIX shell, curl stand-in and file ownership.
+const posix = { skip: process.platform === 'win32' && 'POSIX shell only' }
 const SHA = 'a'.repeat(40)
 const PINS = { ref: 'v1.2.3', sha: SHA, sha256: 'b'.repeat(64) }
 
@@ -36,7 +38,7 @@ function archive(marker) {
 }
 const hookOf = (pins, event = 'tool') => cloudHookConfig(pins).hooks.postToolUse[0].bash.replace(/ tool; exit 0$/, ` ${event}; exit 0`)
 
-test('cloud hook file: bash only, pinned to a commit and an archive hash, a no-op outside the sandbox', () => {
+test('cloud hook file: bash only, pinned to a commit and an archive hash, a no-op outside the sandbox', posix, () => {
   const cfg = cloudHookConfig(PINS)
   assert.deepEqual(Object.keys(cfg.hooks), ['userPromptSubmitted', 'postToolUse', 'postToolUseFailure', 'errorOccurred', 'agentStop', 'sessionEnd'])
   const h = cfg.hooks.postToolUse[0]
@@ -72,7 +74,7 @@ test('cloud hooks are identical apart from the final event argument', () => {
   assert.notEqual(JSON.stringify(hooks), JSON.stringify(cloudHookConfig({ ...PINS, sha: 'c'.repeat(40) }).hooks))
 })
 
-test('cloud hook: archive whose hash differs is not extracted and not run, exit 0', () => {
+test('cloud hook: archive whose hash differs is not extracted and not run, exit 0', posix, () => {
   const evil = archive('EVIL')
   const sb = sandbox(evil.tgz)
   const r = sb.run(cloudCommand({ ...PINS, sha256: 'f'.repeat(64) }, 'tool'))
@@ -82,7 +84,7 @@ test('cloud hook: archive whose hash differs is not extracted and not run, exit 
   assert.ok(!existsSync(join(sb.cache, `v1.2.3-${SHA}`)), 'nothing is left in the cache')
 })
 
-test('cloud hook: archive with the right hash is cached privately and run with the event and a private state folder', () => {
+test('cloud hook: archive with the right hash is cached privately and run with the event and a private state folder', posix, () => {
   const good = archive('GOOD')
   const sb = sandbox(good.tgz)
   const cmd = cloudCommand({ ...PINS, sha256: good.sha256 }, 'stop')
@@ -97,7 +99,7 @@ test('cloud hook: archive with the right hash is cached privately and run with t
   assert.equal(sb.downloads().length, 1)
 })
 
-test('cloud hook: a planted or tampered cache is downloaded again, never trusted', () => {
+test('cloud hook: a planted or tampered cache is downloaded again, never trusted', posix, () => {
   const good = archive('GOOD')
   const pins = { ...PINS, sha256: good.sha256 }
   // A folder planted without the marker (another process got there first).
@@ -128,7 +130,7 @@ test('cloud hook: a planted or tampered cache is downloaded again, never trusted
   assert.ok(!existsSync(dir))
 })
 
-test('cloud hook: no network or a failing download exits 0 without running anything', () => {
+test('cloud hook: no network or a failing download exits 0 without running anything', posix, () => {
   const sb = sandbox('')
   sb.env.PATH = `${join(sb.root, 'bin')}:${process.env.PATH}`
   writeFileSync(join(sb.root, 'bin', 'curl'), '#!/bin/sh\nexit 22\n')
