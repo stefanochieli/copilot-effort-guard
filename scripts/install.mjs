@@ -5,7 +5,9 @@
 //   node scripts/install.mjs --user --uninstall   (or <repo-dir> --uninstall) removes the code and hook file it wrote, keeps the recorded state
 //   --no-gitignore   (repo install) do not add .effort-guard/ to the repo's .gitignore
 //   node scripts/install.mjs <repo-dir> --cloud   -> only <repo-dir>/.github/hooks/effort-guard.json, for Copilot cloud agent:
-//                    no code in the repo, the sandbox downloads this release at run time
+//                    no code in the repo, the sandbox downloads this release at run time. The file pins the
+//                    release commit and the sha256 of its archive (worked out from the tag, or give --sha <commit>
+//                    and --sha256 <hash>).
 import { mkdirSync, copyFileSync, writeFileSync, readFileSync, appendFileSync, rmSync, rmdirSync, existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -39,13 +41,24 @@ const CODE_FILES = [...SRC_FILES, 'package.json']
 
 if (process.argv.includes('--cloud') && !user && !uninstall) {
   const { cloudHookConfig } = await import('../src/cloud-hooks.mjs')
+  const { resolvePins } = await import('../src/cloud-pins.mjs')
+  const opt = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined }
   // The repo's package.json, or (inside the VS Code extension's bundle) the extension's.
   const versionOf = f => { try { return JSON.parse(readFileSync(f, 'utf8')).version } catch { return undefined } }
   const version = versionOf(join(root, 'package.json')) ?? versionOf(join(root, '..', 'package.json'))
   const hooksDir = join(resolve(target), '.github', 'hooks')
+  let pins
+  try {
+    pins = await resolvePins(`v${version}`, { sha: opt('--sha'), sha256: opt('--sha256'), cwd: root })
+    cloudHookConfig(pins) // validates the pins before anything is written
+  } catch (err) {
+    console.error(`install: ${err.message}`)
+    process.exit(1)
+  }
   mkdirSync(hooksDir, { recursive: true })
-  writeFileSync(join(hooksDir, 'effort-guard.json'), JSON.stringify(cloudHookConfig(`v${version}`), null, 2) + '\n')
+  writeFileSync(join(hooksDir, 'effort-guard.json'), JSON.stringify(cloudHookConfig(pins), null, 2) + '\n')
   console.log(`config: ${join(hooksDir, 'effort-guard.json')} (Copilot cloud agent only, downloads v${version} at run time)`)
+  console.log(`pinned: commit ${pins.sha}, archive sha256 ${pins.sha256}`)
   console.log('Commit it on the default branch (git add -f if .github/hooks is ignored).')
   process.exit(0)
 }

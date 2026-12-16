@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.10] — 2026-12-16
+
+### Sicurezza
+
+- Hook cloud: download per SHA del commit con verifica sha256 dell archivio, cache privata 700 verificata, stato nella cache (niente /tmp). Il workflow release allega effort-guard-cloud-hooks.json. Dopo l aggiornamento, nei progetti BipxTech rilanciare autorun-check --trust.
+
 ## [0.20.9] — 2026-12-15
 
 ### Novità
