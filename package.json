@@ -1,6 +1,6 @@
 {
   "name": "copilot-effort-guard",
-  "version": "0.20.9",
+  "version": "0.20.10",
   "private": true,
   "type": "module",
   "description": "Effort guard per GitHub Copilot: segnala turni faticosi consecutivi.",
