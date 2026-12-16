@@ -49,6 +49,23 @@ jobs:
           else
             gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
           fi
+      # Hook file for the Copilot cloud agent, pinned to this release: the commit and the
+      # sha256 of its archive are worked out here and written into the hooks. Attached
+      # to the release; `install.mjs --cloud` in a project works them out the same way.
+      - uses: actions/setup-node@v7
+        if: steps.ver.outputs.exists == 'false'
+        with:
+          node-version: 22
+      - name: Cloud hook file pinned to the commit
+        if: steps.ver.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p cloud-repo
+          node scripts/install.mjs cloud-repo --cloud --sha "$GITHUB_SHA"
+          cp cloud-repo/.github/hooks/effort-guard.json effort-guard-cloud-hooks.json
+          gh release upload "v$VERSION" effort-guard-cloud-hooks.json --clobber
 
   # Runs only when a release was just tagged: builds the VS Code extension,
   # attaches the .vsix to the GitHub Release and, if the secret VSCE_PAT is set,
