@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.11] — 2026-12-21
+
+### Novità
+
+- update the per-user hooks automatically (#119)
+
 ## [0.20.10] — 2026-12-16
 
 ### Sicurezza

@@ -33,7 +33,7 @@ Premi **Reset** in fondo al pannello (o il comando *Effort Guard: Reset after ch
 
 ## Installare gli hook dall'estensione
 
-Gli hook sono inclusi nell'estensione: comando *Effort Guard: Install or update the Copilot hooks* (o il pulsante nel pannello). Esegue l'installazione `--user` con Node.js 20+ preso dal PATH, senza clonare il repository. Se gli hook mancano o sono più vecchi dell'estensione, all'avvio te lo propone una volta.
+Gli hook sono inclusi nell'estensione: comando *Effort Guard: Install or update the Copilot hooks* (o il pulsante nel pannello). Esegue l'installazione `--user` con Node.js 20+ preso dal PATH, senza clonare il repository. Se gli hook mancano, all'avvio te lo propone una volta. Se sono di una versione più vecchia dell'estensione, li aggiorna da solo (impostazione `effortGuard.autoUpdateHooks`): chiede di ricaricare la finestra solo se cambia il file degli hook.
 
 ## Soglie per progetto
 

@@ -101,9 +101,20 @@ function resetProject(dir, now = new Date()) {
 
 // --- Hooks installed by the extension -------------------------------------------------
 
+// -1, 0 or 1 for two x.y.z versions.
+function compareVersions(a, b) {
+  const x = String(a).split('.').map(Number)
+  const y = String(b).split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1
+  return 0
+}
+
 // Are the hooks installed (per user, or per repo in one of the folders), and is the
-// per-user copy older than the one bundled with this extension?
-function hooksStatus(home, bundledSrc, folders = []) {
+// per-user copy older than the one bundled with this extension (version `version`)?
+// `autoUpdate`: safe to overwrite without asking, i.e. the copy comes from an older
+// release (or from one that did not record its version). Same version with different
+// code is a local build: only offered. A newer copy is left alone.
+function hooksStatus(home, bundledSrc, folders = [], version) {
   const userFile = path.join(home, 'hooks', 'effort-guard.json')
   const user = fs.existsSync(userFile)
   const repo = folders.some(f => fs.existsSync(path.join(f, '.github', 'hooks', 'effort-guard.json')))
@@ -124,7 +135,14 @@ function hooksStatus(home, bundledSrc, folders = []) {
       }
     })
   }
-  return { installed: user || repo, user, repo, outdated }
+  let installed
+  try {
+    installed = JSON.parse(fs.readFileSync(path.join(home, 'effort-guard', 'package.json'), 'utf8')).version
+  } catch {}
+  const age = installed && version ? compareVersions(installed, version) : null
+  if (age === 1) outdated = false
+  const autoUpdate = outdated && !!version && (age === null || age === -1)
+  return { installed: user || repo, user, repo, outdated, autoUpdate }
 }
 
 // --- Payload capture (what the hooks write with EFFORT_GUARD_DEBUG=1) -----------------

@@ -220,6 +220,28 @@ test('hooksStatus: not installed, installed per repo, outdated per-user copy', (
   assert.equal(lib.hooksStatus(home, bundled).outdated, false)
 })
 
+test('hooksStatus: only an older per-user copy is updated without asking', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-hsv-'))
+  const bundled = mkdtempSync(join(tmpdir(), 'eg-bundlev-'))
+  writeFileSync(join(bundled, 'effort-guard.mjs'), 'new')
+  assert.equal(lib.hooksStatus(home, bundled, [], '0.21.0').autoUpdate, false, 'nothing installed')
+  mkdirSync(join(home, 'hooks'))
+  writeFileSync(join(home, 'hooks', 'effort-guard.json'), '{}')
+  mkdirSync(join(home, 'effort-guard'))
+  writeFileSync(join(home, 'effort-guard', 'effort-guard.mjs'), 'old')
+  const status = version => {
+    writeFileSync(join(home, 'effort-guard', 'package.json'), JSON.stringify({ type: 'module', version }))
+    const { outdated, autoUpdate } = lib.hooksStatus(home, bundled, [], '0.21.0')
+    return [outdated, autoUpdate]
+  }
+  assert.deepEqual(status(undefined), [true, true], 'installed before versions were recorded')
+  assert.deepEqual(status('0.20.10'), [true, true])
+  assert.deepEqual(status('0.21.0'), [true, false], 'local build: only offered')
+  assert.deepEqual(status('0.100.0'), [false, false], 'never downgraded')
+  writeFileSync(join(home, 'effort-guard', 'effort-guard.mjs'), 'new')
+  assert.deepEqual(status('0.20.10'), [false, false], 'same code')
+})
+
 test('the hooks bundled in the extension install and run', async () => {
   const { execFileSync } = await import('node:child_process')
   const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
@@ -227,6 +249,8 @@ test('the hooks bundled in the extension install and run', async () => {
   const home = mkdtempSync(join(tmpdir(), 'eg-inst-'))
   execFileSync(process.execPath, [join(root, 'vscode-extension', 'hooks', 'scripts', 'install.mjs'), '--user'], { env: { ...process.env, COPILOT_HOME: home } })
   assert.equal(lib.hooksStatus(home, join(root, 'vscode-extension', 'hooks', 'src')).outdated, false)
+  const installed = JSON.parse(readFileSync(join(home, 'effort-guard', 'package.json'), 'utf8'))
+  assert.equal(installed.version, JSON.parse(readFileSync(join(root, 'vscode-extension', 'package.json'), 'utf8')).version)
   const out = execFileSync(process.execPath, [join(home, 'effort-guard', 'effort-guard.mjs'), 'selftest'], { env: { ...process.env, COPILOT_HOME: home } }).toString()
   assert.match(out, /^ok/)
 })
