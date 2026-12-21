@@ -53,7 +53,9 @@ node ~/.copilot/effort-guard/effort-guard.mjs reset      # azzera le serie dopo 
 
 ## Aggiornare
 
-`git pull` nel clone e ripeti `node scripts/install.mjs --user`: sovrascrive i file installati.
+Con l'estensione VS Code non serve fare niente: quando il Marketplace la aggiorna, all'avvio successivo anche gli hook per utente passano alla stessa versione (impostazione `effortGuard.autoUpdateHooks`, attiva di default). VS Code chiede di ricaricare la finestra solo se cambia il file degli hook, e in quel caso va riavviata anche la Copilot CLI. Una copia installata più nuova dell'estensione non viene toccata.
+
+Senza estensione (per esempio solo IntelliJ): `git pull` nel clone e ripeti `node scripts/install.mjs --user`, che sovrascrive i file installati. Gli hook per la cloud agent in un repository non si aggiornano da soli: vanno rigenerati con `install.mjs <repo> --cloud` e committati.
 
 ## Verificare che sia attivo
 
