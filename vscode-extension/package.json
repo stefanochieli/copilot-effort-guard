@@ -87,6 +87,11 @@
           "minimum": 1,
           "description": "Fallback threshold, used only if the hook state does not record one (it normally does)."
         },
+        "effortGuard.autoUpdateHooks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Update the per-user Copilot hooks without asking when the extension is newer than the installed copy."
+        },
         "effortGuard.notify": {
           "type": "boolean",
           "default": true,

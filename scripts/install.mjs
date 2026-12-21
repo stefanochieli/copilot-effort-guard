@@ -38,14 +38,14 @@ const cmd = event => `node "${entry}" ${event}`
 // import makes every hook fail without a visible error.
 const SRC_FILES = readdirSync(join(root, 'src')).filter(f => f.endsWith('.mjs'))
 const CODE_FILES = [...SRC_FILES, 'package.json']
+// The repo's package.json, or (inside the VS Code extension's bundle) the extension's.
+const versionOf = f => { try { return JSON.parse(readFileSync(f, 'utf8')).version } catch { return undefined } }
+const version = versionOf(join(root, 'package.json')) ?? versionOf(join(root, '..', 'package.json'))
 
 if (process.argv.includes('--cloud') && !user && !uninstall) {
   const { cloudHookConfig } = await import('../src/cloud-hooks.mjs')
   const { resolvePins } = await import('../src/cloud-pins.mjs')
   const opt = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined }
-  // The repo's package.json, or (inside the VS Code extension's bundle) the extension's.
-  const versionOf = f => { try { return JSON.parse(readFileSync(f, 'utf8')).version } catch { return undefined } }
-  const version = versionOf(join(root, 'package.json')) ?? versionOf(join(root, '..', 'package.json'))
   const hooksDir = join(resolve(target), '.github', 'hooks')
   let pins
   try {
@@ -84,7 +84,8 @@ for (const f of SRC_FILES) {
   copyFileSync(join(root, 'src', f), join(codeDir, f))
 }
 // The copied files are ES modules even when the host repo is not.
-writeFileSync(join(codeDir, 'package.json'), '{ "type": "module" }\n')
+// The version lets the VS Code extension update an older copy and leave a newer one alone.
+writeFileSync(join(codeDir, 'package.json'), JSON.stringify({ type: 'module', version }) + '\n')
 
 const hook = event => [{ type: 'command', bash: cmd(event), powershell: cmd(event), timeoutSec: 10 }]
 const config = {

@@ -45,7 +45,7 @@ function refresh() {
   view.queue = lib.queueSessions(projects, queues)
   // Checking the installed hooks reads files: once a minute is enough.
   if (!hooks || Date.now() - hooksCheckedAt > 60000) {
-    hooks = lib.hooksStatus(home, path.join(BUNDLED, 'src'), folders)
+    hooks = lib.hooksStatus(home, path.join(BUNDLED, 'src'), folders, extensionContext.extension.packageJSON.version)
     hooksCheckedAt = Date.now()
   }
   view.hooks = hooks
@@ -99,22 +99,36 @@ function workspaceFolder() {
   return vscode.window.showWorkspaceFolderPick({ placeHolder: 'Project for the Effort Guard thresholds' }).then(f => f?.uri.fsPath)
 }
 
+function readHookConfig() {
+  try {
+    return fs.readFileSync(path.join(settings().home, 'hooks', 'effort-guard.json'), 'utf8').replace(/\r\n/g, '\n')
+  } catch {
+    return null
+  }
+}
+
 // Installs (or updates) the per-user hooks with the installer bundled in the extension.
 // Needs Node.js 20+ in the PATH: the hooks themselves run with it.
-function installHooks() {
+// `auto`: an update nobody asked for. Each hook call starts node again, so new code is
+// picked up at once: a restart is asked only when the hook config itself changes.
+function installHooks({ auto = false } = {}) {
   const installer = path.join(BUNDLED, 'scripts', 'install.mjs')
   if (!fs.existsSync(installer)) {
     vscode.window.showErrorMessage('Effort Guard: this build of the extension has no bundled hooks. Install them from the repository: node scripts/install.mjs --user')
     return
   }
   const env = { ...process.env, COPILOT_HOME: settings().home }
-  return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Effort Guard: installing the Copilot hooks…' }, () =>
+  const before = readHookConfig()
+  const location = auto ? vscode.ProgressLocation.Window : vscode.ProgressLocation.Notification
+  return vscode.window.withProgress({ location, title: `Effort Guard: ${auto ? 'updating' : 'installing'} the Copilot hooks…` }, () =>
     new Promise(resolve => {
       execFile('node', [installer, '--user'], { env, timeout: 30000, windowsHide: true }, (err, stdout, stderr) => {
         hooks = null
         if (err) {
           const msg = err.code === 'ENOENT' ? 'Node.js 20 or later was not found in the PATH. Install it from https://nodejs.org and try again.' : (stderr || err.message).trim()
           vscode.window.showErrorMessage(`Effort Guard: hook install failed. ${msg}`)
+        } else if (auto && readHookConfig() === before) {
+          vscode.window.setStatusBarMessage(`Effort Guard: hooks updated to ${extensionContext.extension.packageJSON.version}`, 5000)
         } else {
           vscode.window.showInformationMessage('Effort Guard: hooks installed. Restart the Copilot CLI and run "Developer: Reload Window" so Copilot loads them.', 'Reload Window').then(a => a && vscode.commands.executeCommand('workbench.action.reloadWindow'))
         }
@@ -141,10 +155,16 @@ async function enableChatHooks() {
   }
 }
 
-// Offers the install once, when nothing is installed (or the per-user copy is outdated).
+// Updates an older per-user copy by itself (setting effortGuard.autoUpdateHooks). Otherwise
+// offers once to install, or to update a copy that differs from the bundled one.
 function offerInstall() {
   const state = extensionContext.globalState
-  if (!hooks || state.get('effortGuard.installOfferDismissed')) return
+  if (!hooks) return
+  if (hooks.autoUpdate && vscode.workspace.getConfiguration('effortGuard').get('autoUpdateHooks') !== false) {
+    installHooks({ auto: true })
+    return
+  }
+  if (state.get('effortGuard.installOfferDismissed')) return
   if (!hooks.installed) {
     vscode.window.showInformationMessage('Effort Guard: the Copilot hooks are not installed, so the bar has no data. Install them now?', 'Install hooks', "Don't ask again").then(a => {
       if (a === 'Install hooks') installHooks()
@@ -284,7 +304,7 @@ function activate(context) {
     vscode.commands.registerCommand('effortGuard.reset', resetEvaluation),
     vscode.commands.registerCommand('effortGuard.toggleCapture', toggleCapture),
     vscode.commands.registerCommand('effortGuard.copyPayloadSummary', copyPayloadSummary),
-    vscode.commands.registerCommand('effortGuard.installHooks', installHooks),
+    vscode.commands.registerCommand('effortGuard.installHooks', () => installHooks()),
     vscode.commands.registerCommand('effortGuard.enableChatHooks', enableChatHooks),
     vscode.commands.registerCommand('effortGuard.setThresholds', setThresholds),
     vscode.commands.registerCommand('effortGuard.exportCsv', exportCsv),
