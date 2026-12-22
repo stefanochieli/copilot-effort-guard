@@ -9,13 +9,18 @@ Mostra quanto sta faticando il modello di GitHub Copilot, con consigli su cosa f
 - **Status bar**: `🟢 ▰▱▱ 1/3`, una barra a segmenti (turni faticosi di fila su una soglia di 3) con un pallino colorato: ⚪ nessun dato, 🟢 ok, 🔵 molti turni puliti, 🟡 qualche fatica, 🔴 soglia raggiunta. Un clic apre la tool window. Il tooltip riassume i numeri.
 - **Tool window "Effort Guard"** (a destra): barra grande colorata, avanzamento verso la serie di turni puliti, cronologia degli ultimi turni (verde pulito, rosso faticoso), consiglio con etichetta (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), corsie *Chat* e *CLI* affiancate (ognuna con la sua serie e l'ultimo hook ricevuto; la vista principale segue quella che fatica di più), sessioni recenti della cartella, cartella e ultima attività.
 - **Notifiche** (balloon *Effort Guard*) quando la serie raggiunge la soglia, il doppio della soglia, o quando il task sembra facile.
+- **Per canale**: turni, percentuale faticosi, qualità e cause principali di Agent, Chat, CLI e App.
+- **Sessioni della coda**: quelle dei worktree `<progetto>-agent` o sui branch `agent/queue-*`, con l'etichetta `queue`; contano anche per l'"ultimo hook" della corsia.
+- **Pause**: i turni con una pausa (o il PC sospeso) dentro hanno il bordo nella cronologia e sono elencati con durata, canale e sessione.
+- **Export CSV**: una riga per turno di tutti i progetti, con le stesse colonne di VS Code.
+- **Hook**: il plugin li contiene. Li installa dal pulsante *Install hooks* e aggiorna da solo una copia più vecchia all'apertura del progetto (casella *Update the hooks automatically*); una copia più nuova non viene mai toccata.
 - **Reset**: pulsante nella tool window e voce *Tools | Effort Guard: Reset After Changing Model or Thinking*. Da usare dopo aver cambiato modello o thinking: le serie ripartono da zero (la cronologia resta).
 
 Il consiglio in due passi è lo stesso dell'estensione VS Code: a soglia raggiunta *alza il thinking / reasoning*; se i turni faticosi continuano fino al doppio della soglia, *passa a un modello più potente*; dopo molti turni puliti (default 8, `EFFORT_GUARD_CALM`) *scendi a un modello più leggero*.
 
 ## Requisiti
 
-1. Gli hook installati: `node scripts/install.mjs --user` (vedi [SETUP](../docs/SETUP.md)).
+1. Node.js 20 o successivo nel `PATH`: gli hook girano con quello. Si installano dal plugin (*Install hooks*), oppure con `node scripts/install.mjs --user` (vedi [SETUP](../docs/SETUP.md)).
 2. Un IDE basato sulla IntelliJ Platform 2024.2 o successiva (IntelliJ IDEA, Android Studio, WebStorm, PyCharm, ...) con Java 21 (già incluso nell'IDE).
 3. Copilot che gli hook li esegua davvero. Per sapere se succede con la tua configurazione, usa Copilot per qualche richiesta e lancia in un terminale:
    ```
@@ -44,6 +49,7 @@ Lo zip è in `build/distributions/`. `./gradlew runIde` apre un IDE di prova con
 |---|---|
 | `core/Json.kt` | lettore e scrittore JSON minimale (nessuna libreria esterna) |
 | `core/EffortCore.kt` | logica pura, senza dipendenze dall'IDE, gemella di `vscode-extension/lib.js`: livelli, barra, consigli, notifiche, abbinamento cartella-stato, reset |
+| `core/Insights.kt`, `core/Queue.kt`, `core/Hooks.kt` | vista per canale, pause, CSV; worktree della coda; hook impacchettati nel jar |
 | `ui/EffortMonitor.kt` | servizio di progetto: legge lo stato ogni 2 secondi, aggiorna la vista e mostra le notifiche |
 | `ui/EffortStatusBarWidget.kt` | voce nella status bar |
 | `ui/EffortToolWindow.kt` | tool window con barra, cronologia, consiglio, sessioni e pulsante Reset |
@@ -58,7 +64,7 @@ La versione in `gradle.properties` è aggiornata da `prepare-release` insieme al
 
 ## Storico e soglie
 
-La tool window mostra i turni degli ultimi 14 giorni (in rosso quelli faticosi) e i motivi più frequenti. Il pulsante *Thresholds…* scrive `.effort-guard.json` nella cartella del progetto: gli hook lo leggono dal prossimo evento di Copilot.
+La tool window mostra i turni degli ultimi 14 giorni (giorni locali) (in rosso quelli faticosi) e i motivi più frequenti. Il pulsante *Thresholds…* scrive `.effort-guard.json` nella cartella del progetto: gli hook lo leggono dal prossimo evento di Copilot.
 
 ## Qualità del risultato
 

@@ -5,6 +5,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.JBColor
@@ -13,9 +14,11 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.stefanochieli.effortguard.core.ChannelStats
 import com.stefanochieli.effortguard.core.DayCount
 import com.stefanochieli.effortguard.core.EffortCore
 import com.stefanochieli.effortguard.core.EffortView
+import com.stefanochieli.effortguard.core.Insights
 import com.stefanochieli.effortguard.core.Level
 import java.awt.BorderLayout
 import java.awt.Color
@@ -27,6 +30,7 @@ import java.awt.RenderingHints
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JTextArea
@@ -92,14 +96,25 @@ private class CalmBar : JComponent() {
     }
 }
 
-/** The last turns, one small square each: green clean, red struggling. */
+/** The last turns, one small square each: green clean, red struggling, outlined if paused. */
 private class Timeline : JComponent() {
     var turns: List<Boolean> = emptyList()
+    var pauses: List<Double> = emptyList()
 
     init {
+        toolTipText = ""
         alignmentX = LEFT_ALIGNMENT
         preferredSize = Dimension(JBUI.scale(240), JBUI.scale(22))
         maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(22))
+    }
+
+    override fun getToolTipText(event: java.awt.event.MouseEvent): String? {
+        val cell = JBUI.scale(10) + JBUI.scale(3)
+        val perRow = maxOf(1, (width + JBUI.scale(3)) / cell)
+        val column = event.x / cell
+        if (column >= perRow) return null
+        val pause = pauses.getOrNull(event.y / cell * perRow + column) ?: return null
+        return if (pause > 0) "Pause or PC asleep: ${Insights.minutesText(pause)} without activity inside this turn" else null
     }
 
     override fun paintComponent(g: Graphics) {
@@ -108,8 +123,14 @@ private class Timeline : JComponent() {
         val gap = JBUI.scale(3)
         val perRow = maxOf(1, (width + gap) / (size + gap))
         turns.forEachIndexed { i, struggled ->
+            val x = (i % perRow) * (size + gap)
+            val y = (i / perRow) * (size + gap)
             g2.color = hex(if (struggled) Level.WARN.hex else Level.OK.hex)
-            g2.fillRoundRect((i % perRow) * (size + gap), (i / perRow) * (size + gap), size, size, 3, 3)
+            g2.fillRoundRect(x, y, size, size, 3, 3)
+            if ((pauses.getOrNull(i) ?: 0.0) > 0) {
+                g2.color = UIUtil.getLabelForeground()
+                g2.drawRoundRect(x, y, size, size, 3, 3)
+            }
         }
         g2.dispose()
     }
@@ -162,6 +183,17 @@ private class HistoryChart : JComponent() {
     }
 }
 
+/** Turns, struggle rate, quality and main causes of each channel; empty when nothing is logged. */
+private fun channelsHtml(channels: List<ChannelStats>): String {
+    val rows = channels.filter { it.turns > 0 }.joinToString("") { c ->
+        val why = c.reasons.joinToString(", ") { "${it.first} ${it.second}" }.ifEmpty { "-" }
+        "<tr><td><b>${c.label}</b></td><td>${c.turns}</td><td>${c.rate}%</td><td>${c.quality.score?.let { "$it%" } ?: "-"}</td>" +
+            "<td>${StringUtil.escapeXmlEntities(why)}</td></tr>"
+    }
+    if (rows.isEmpty()) return ""
+    return "<html><table cellpadding='2'><tr><td></td><td>turns</td><td>struggling</td><td>quality</td><td>main causes</td></tr>$rows</table></html>"
+}
+
 /** Content of the Effort Guard tool window; refreshed every time the monitor reads new state. */
 class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
     private val monitor = project.service<EffortMonitor>()
@@ -187,6 +219,14 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
     private val historyTitle = JBLabel()
     private val history = HistoryChart()
     private val reasonsArea = JTextArea()
+    private val pausesArea = JTextArea()
+    private val channelsTitle = JBLabel()
+    private val channelsLabel = JBLabel()
+    private val channelCharts = JPanel()
+    private val charts = HashMap<String, Pair<JBLabel, HistoryChart>>()
+    private val exportButton = JButton("Export CSV…")
+    private val installButton = JButton()
+    private val autoUpdateBox = JCheckBox("Update the hooks automatically")
 
     private val listener = Runnable {
         ApplicationManager.getApplication().invokeLater { render(monitor.view) }
@@ -210,7 +250,7 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         header.add(badgeLabel)
         header.add(countLabel)
 
-        for (area in listOf(hintArea, sessionsArea, metaArea, reasonsArea)) {
+        for (area in listOf(hintArea, sessionsArea, metaArea, reasonsArea, pausesArea)) {
             area.isEditable = false
             area.isOpaque = false
             area.lineWrap = true
@@ -267,6 +307,8 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         column.add(votes)
         column.add(title("LAST TURNS"))
         column.add(timeline)
+        pausesArea.foreground = UIUtil.getContextHelpForeground()
+        column.add(pausesArea)
         column.add(JPanel().apply { isOpaque = false; preferredSize = Dimension(0, JBUI.scale(8)); maximumSize = preferredSize })
         column.add(hintArea)
         column.add(title("LAST 14 DAYS"))
@@ -275,6 +317,18 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         historyTitle.foreground = UIUtil.getContextHelpForeground()
         column.add(historyTitle)
         column.add(reasonsArea)
+        channelsTitle.text = "BY CHANNEL"
+        channelsTitle.foreground = UIUtil.getContextHelpForeground()
+        channelsTitle.font = channelsTitle.font.deriveFont(channelsTitle.font.size2D - 1f)
+        channelsTitle.alignmentX = LEFT_ALIGNMENT
+        channelsTitle.border = JBUI.Borders.emptyTop(12)
+        channelsLabel.alignmentX = LEFT_ALIGNMENT
+        column.add(channelsTitle)
+        column.add(channelsLabel)
+        channelCharts.layout = BoxLayout(channelCharts, BoxLayout.Y_AXIS)
+        channelCharts.isOpaque = false
+        channelCharts.alignmentX = LEFT_ALIGNMENT
+        column.add(channelCharts)
         column.add(title("CHAT, CLI AND SESSIONS"))
         column.add(sessionsArea)
         column.add(resetButton)
@@ -287,6 +341,18 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         payloadsButton.addActionListener { monitor.copyPayloadSummary() }
         column.add(captureButton)
         column.add(payloadsButton)
+        exportButton.alignmentX = LEFT_ALIGNMENT
+        exportButton.toolTipText = "One row per logged turn of every project: no commands, no tool output."
+        exportButton.addActionListener { monitor.exportCsv() }
+        installButton.alignmentX = LEFT_ALIGNMENT
+        installButton.toolTipText = "Installs the hooks bundled in the plugin in your Copilot folder (needs Node.js 20 or later)."
+        installButton.addActionListener { monitor.installHooks() }
+        autoUpdateBox.alignmentX = LEFT_ALIGNMENT
+        autoUpdateBox.isOpaque = false
+        autoUpdateBox.addActionListener { monitor.autoUpdateHooks = autoUpdateBox.isSelected }
+        column.add(exportButton)
+        column.add(installButton)
+        column.add(autoUpdateBox)
         column.add(JPanel().apply { isOpaque = false; preferredSize = Dimension(0, JBUI.scale(8)); maximumSize = preferredSize })
         column.add(metaArea)
         add(column, BorderLayout.NORTH)
@@ -314,6 +380,18 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         calmBar.fraction = view.calm.toDouble() / view.calmThreshold.coerceAtLeast(1)
         calmBar.color = hex(Level.CALM.hex)
         timeline.turns = view.timeline
+        timeline.pauses = view.pauses
+        pausesArea.isVisible = view.pausedTurns.isNotEmpty()
+        pausesArea.text = "Pauses inside turns (not the agent's work):\n" + view.pausedTurns.joinToString("\n") { p ->
+            val who = listOfNotNull(p.kind, p.agent, p.session).joinToString(" · ")
+            val ended = Insights.whenText(p.ts)
+            "pause ${Insights.minutesText(p.minutes)}" + (if (who.isEmpty()) "" else " · $who") + (if (ended.isEmpty()) "" else ", turn ended $ended")
+        }
+        val channels = channelsHtml(view.channels)
+        channelsTitle.isVisible = channels.isNotEmpty()
+        channelsLabel.isVisible = channels.isNotEmpty()
+        channelsLabel.text = channels
+        renderChannelCharts(view.channels)
         val timelineHeight = maxOf(JBUI.scale(22), timeline.heightFor(maxOf(width - JBUI.scale(24), 100)))
         timeline.preferredSize = Dimension(timeline.preferredSize.width, timelineHeight)
         timeline.maximumSize = Dimension(Int.MAX_VALUE, timelineHeight)
@@ -361,14 +439,46 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
             "${s.kind ?: s.source} / ${s.id}${if (i == 0) " (latest)" else ""}  ${EffortCore.ageText(s.last)}"
         }
         val lanes = view.lanes.map {
-            "${it.label}: ${it.streak}/${view.threshold} in a row${if (it.struggling) ", turn struggling" else ""}, last hook ${EffortCore.ageText(it.last)}"
+            "${it.label}: ${it.streak}/${view.threshold} in a row${if (it.struggling) ", turn struggling" else ""}, last hook ${EffortCore.ageText(it.last)}${if (it.viaQueue) " (queue)" else ""}"
         }
-        sessionsArea.text = (lanes + listOf("").filter { lanes.isNotEmpty() } + sessions).ifEmpty { listOf("-") }.joinToString("\n") +
+        val queue = view.queue.map {
+            "${it.session.kind ?: it.session.source} / ${it.session.id}  queue · ${it.name}  ${EffortCore.ageText(it.session.last)}"
+        }
+        val all = sessions + queue
+        sessionsArea.text = (lanes + listOf("").filter { lanes.isNotEmpty() } + all).ifEmpty { listOf("-") }.joinToString("\n") +
+            (if (queue.isEmpty()) "" else "\nQueue sessions run in their own worktree and keep their own streaks.") +
             if (sessions.isEmpty()) "" else "\nAgent, Chat, CLI and App have separate streaks in each folder; sessions of the same kind share theirs."
+        val status = monitor.hooks
+        installButton.text = when {
+            status == null || !status.installed -> "Install hooks"
+            status.outdated -> "Update hooks (installed ones are older or different)"
+            else -> "Reinstall hooks"
+        }
+        autoUpdateBox.isSelected = monitor.autoUpdateHooks
         val session = view.session?.let { "${it.source} / ${it.id}" } ?: "-"
         metaArea.text = "Session: $session\nFolder: ${view.cwd ?: "-"}\nLast activity: ${EffortCore.ageText(view.updated)}"
         revalidate()
         repaint()
+    }
+
+    // One small history per channel with turns in the last 14 days, kept and reused.
+    private fun renderChannelCharts(channels: List<ChannelStats>) {
+        for (c in channels.filter { it.kind != "unknown" }) {
+            val (label, chart) = charts.getOrPut(c.kind) {
+                val label = JBLabel(c.label).apply {
+                    foreground = UIUtil.getContextHelpForeground()
+                    alignmentX = LEFT_ALIGNMENT
+                }
+                val chart = HistoryChart().apply { toolTipText = "" }
+                channelCharts.add(label)
+                channelCharts.add(chart)
+                label to chart
+            }
+            val visible = c.history.any { it.turns > 0 }
+            label.isVisible = visible
+            chart.isVisible = visible
+            chart.days = c.history
+        }
     }
 
     override fun dispose() {
