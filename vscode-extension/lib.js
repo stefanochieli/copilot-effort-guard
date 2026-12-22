@@ -80,18 +80,19 @@ function resetProject(dir, now = new Date()) {
     const state = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
     // The open turn keeps who runs it (session, agent, plan): the row it becomes at the
     // next prompt still names its session. `ended`: with no new event it logs no row.
-    const identity = turn => Object.fromEntries(['session', 'agent', 'plan', 'episode'].filter(k => turn?.[k] != null).map(k => [k, turn[k]]))
+    const identity = turn => Object.fromEntries(['session', 'agent', 'plan', 'episode', 'gapMin'].filter(k => turn?.[k] != null).map(k => [k, turn[k]]))
     const next = {
       ...state,
       turn: { struggled: false, reason: null, command: null, ...identity(state.turn), ended: true },
       streak: 0,
       calm: 0,
       pendingWarning: null,
+      pendingRerun: null,
       started: true,
       resetAt: now.toISOString(),
     }
     if (state.lanes && typeof state.lanes === 'object') {
-      next.lanes = Object.fromEntries(Object.entries(state.lanes).map(([k, v]) => [k, { ...v, turn: { struggled: false, reason: null, command: null, ...identity(v?.turn), ended: true }, streak: 0, calm: 0, pendingWarning: null, started: true }]))
+      next.lanes = Object.fromEntries(Object.entries(state.lanes).map(([k, v]) => [k, { ...v, turn: { struggled: false, reason: null, command: null, ...identity(v?.turn), ended: true }, streak: 0, calm: 0, pendingWarning: null, pendingRerun: null, started: true }]))
     }
     // Temporary file + rename: the hooks never read a half-written state.
     writeStateAtomic(file, next)

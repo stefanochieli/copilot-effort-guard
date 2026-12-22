@@ -394,7 +394,10 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
   const testRun = isShell && (isTestCommand(command) || printsTestRun(command, text))
   const verdict = testRun ? testVerdict(text) : null
   const badExit = exitCode !== null && exitCode !== 0 && !ignoresExitCode(command) && !isProbe(command, rules)
-  let reason = failed ? 'tool_error' : (testRun && verdict === 'red') || looksLikeTestFailure(command, text) ? 'test_failure_pattern' : badExit && verdict !== 'green' ? 'exit_code' : null
+  // A green Maven/Gradle verdict wins over the words in the log: an app under test often
+  // prints "FAILED" or "3 failed attempts" in a build that passed.
+  const failureText = verdict !== 'green' && looksLikeTestFailure(command, text)
+  let reason = failed ? 'tool_error' : (testRun && verdict === 'red') || failureText ? 'test_failure_pattern' : badExit && verdict !== 'green' ? 'exit_code' : null
   // Errors that say nothing about the task (benign.mjs, extendable per repository).
   // A real test/build failure is always counted.
   let missing = false
@@ -755,7 +758,7 @@ export function validState(v) {
   )
 }
 
-// Unreadable or wrongly shaped files are moved to state.json.bad (one backup) and
+// Corrupt or wrongly shaped files are moved to state.json.bad (one backup) and
 // the evaluation starts again, instead of failing on every hook call.
 // `repair: false` (read-only commands: doctor, status, watch, summary) never moves the
 // file: they read without the lock and may catch a write in progress.
@@ -763,8 +766,12 @@ function load(path, { repair = true } = {}) {
   let raw
   try {
     raw = readFileSync(path, 'utf8')
-  } catch {
-    return emptyState()
+  } catch (err) {
+    // Only a missing file means "no state yet". A file that exists but cannot be read now
+    // (locked by an antivirus, permissions) must not be overwritten by an empty one: the
+    // hook gives up on this event and the history stays.
+    if (!repair || err?.code === 'ENOENT') return emptyState()
+    throw err
   }
   try {
     const parsed = JSON.parse(raw)
@@ -1400,7 +1407,11 @@ function main() {
     if (result.duplicate) {
       return
     }
-    result.state = { ...mergeLane(before, lane, result.state, now), cwd: activeCwd, updated: new Date().toISOString(), threshold, calmThreshold, session, sessions: touchSession(before.sessions, session), resetAt: before.resetAt }
+    // The end of a session, and a stop with nothing to close, are not activity: the lane's
+    // last event stays, or a session closed hours later would hide the pause (gap).
+    const idle = event === 'end' || (event === 'stop' && result.state === start)
+    const activeAt = (idle && before.lanes?.[lane]?.last) || now
+    result.state = { ...mergeLane(before, lane, result.state, new Date(activeAt)), cwd: activeCwd, updated: new Date().toISOString(), threshold, calmThreshold, session, sessions: touchSession(before.sessions, session), resetAt: before.resetAt }
     save(path, result.state)
     logEvent(event, payload, result.state, new Date(), chain)
     // Why a turn has a test result: the command was a runner, or its output printed a

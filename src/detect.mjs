@@ -87,8 +87,14 @@ export function exitCodeOf(result, text = '') {
 }
 
 // Commands whose non-zero exit is an answer, not a failure (no match, files differ...).
+const ANSWER_COMMAND = /^\s*(?:(?:\.\/)?(?:grep|egrep|rg|diff|cmp|test|findstr|where|which)\b|\[|git\s+(?:diff|grep)\b)/
+
 export function ignoresExitCode(command) {
-  return /^\s*(?:(?:\.\/)?(?:grep|egrep|rg|diff|cmp|test|findstr|where|which)\b|\[|git\s+(?:diff|grep)\b)/.test(String(command ?? '').slice(0, MAX_COMMAND))
+  const cmd = String(command ?? '').slice(0, MAX_COMMAND)
+  if (ANSWER_COMMAND.test(cmd)) return true
+  // `cd src && grep x`, `cat app.log | grep ERROR`: the exit code is the last command's.
+  // Not for test/build lines, where an earlier part can be the one that failed.
+  return !isTestCommand(cmd) && ANSWER_COMMAND.test(cmd.split(/&&|[|;\n]/).filter(s => s.trim()).at(-1) ?? '')
 }
 
 // A test/build command that ended clean: exit 0 (or unknown) and no failure text.

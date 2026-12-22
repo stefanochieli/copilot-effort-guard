@@ -10,7 +10,12 @@ const SECRET_PATTERNS = [
   [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, '[redacted-jwt]'],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]'],
   // password=..., "token": "...", Authorization: ...
-  [/\b(pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|auth(?:orization)?)(["']?\s*[:=]\s*["']?)(?!\[redacted)[^\s"',;&]{3,}/gi, '$1$2[redacted]'],
+  // https://user:password@host
+  [/(:\/\/[^\s/:@"']{1,100}:)(?!\[redacted)[^\s/@"']{1,200}@/g, '$1[redacted]@'],
+  // curl -u user:password
+  [/(\bcurl\b[^\n|;&]{0,200}?\s(?:-u|--user)[\s=]+["']?[^\s:"']{1,100}:)(?!\[redacted)[^\s"']{1,200}/g, '$1[redacted]'],
+  // Not \b: `_` is a word character, and DB_PASSWORD= or client_secret= must match too.
+  [/(?<![A-Za-z0-9])((?:pg)?pass(?:word|wd)?|pwd|secret(?:[_-]?key)?|token|api[_-]?key|access[_-]?key|auth(?:orization)?)(["']?\s*[:=]\s*["']?)(?!\[redacted)[^\s"',;&]{3,}/gi, '$1$2[redacted]'],
   // --token abc, -p secret, --api-key abc
   [/(\s--?[\w-]*(?:pass(?:word)?|token|secret|api-?key)[\w-]*)\s+(?!-|\[redacted)[^\s"']{3,}/gi, '$1 [redacted]'],
 ]
