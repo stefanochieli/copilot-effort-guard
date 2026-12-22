@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.21.0] — 2026-12-22
+
+### Novità
+
+- parity with the VS Code extension (#124)
+
+### Correzioni
+
+- local-day history, probes after cd, install typo (#123)
+
 ## [0.20.12] — 2026-12-22
 
 ### Correzioni
