@@ -28,6 +28,11 @@ if (!user && target.startsWith('-')) {
   console.error('usage: node scripts/install.mjs <repo-dir> | --user [--uninstall] [--no-gitignore]')
   process.exit(1)
 }
+// A mistyped path would otherwise be created, hooks and all, and nothing would ever run them.
+if (!user && !target.startsWith('-') && !uninstall && !existsSync(target)) {
+  console.error(`install: no such folder: ${resolve(target)}`)
+  process.exit(1)
+}
 const base = user ? (process.env.COPILOT_HOME ?? join(homedir(), '.copilot')) : resolve(target)
 const codeDir = user ? join(base, 'effort-guard') : join(base, '.effort-guard-hooks')
 const hooksDir = user ? join(base, 'hooks') : join(base, '.github', 'hooks')

@@ -161,7 +161,8 @@ test('resetProject writes atomically (no temporary file left)', () => {
 
 test('shared fixtures: daily history and reasons match the IntelliJ plugin', () => {
   for (const h of shared.history) {
-    assert.deepEqual(lib.dailyHistory(h.log, h.days, Date.parse(h.now)), h.expected)
+    // The fixtures are written in UTC days, whatever the machine's time zone.
+    assert.deepEqual(lib.dailyHistory(h.log, h.days, Date.parse(h.now), 'UTC'), h.expected)
     assert.deepEqual(lib.reasonCounts(h.log).map(r => [r.reason, r.count]), h.reasons)
   }
 })
