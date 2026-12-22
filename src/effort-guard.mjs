@@ -1212,7 +1212,7 @@ function payloads() {
   // The capture is one file per folder: say which, and how fresh it is, so a summary
   // that looks stuck can be told apart from one read in the wrong folder.
   const stamps = lines.map(l => /"ts":"([^"]+)"/.exec(l)?.[1]).filter(Boolean).sort()
-  console.log(`effort-guard payloads: ${lines.length} events captured for ${activeCwd}${stamps.length ? `, ${stamps[0]} -> ${stamps.at(-1)}` : ''}. One capture per folder (a queue worktree has its own); source = what each event looked like on its own.`)
+  console.log(`effort-guard payloads: ${lines.length} events captured for ${load(statePath(), { repair: false }).cwd ?? activeCwd}${stamps.length ? `, ${stamps[0]} -> ${stamps.at(-1)}` : ''}. One capture per folder (a queue worktree has its own); source = what each event looked like on its own.`)
   for (const g of summarisePayloads(lines)) {
     console.log(`${g.count}x ${g.event}${g.tool ? ` tool=${g.tool}` : ''} source=${g.source || '-'}${g.last ? ` last=${g.last}` : ''}\n   host env: ${g.hostEnv || '-'}\n   payload keys: ${g.keys}\n   tool args keys: ${g.argKeys || '-'}\n   result keys: ${g.resultKeys || '-'} resultType=${g.resultType || '-'} exitCode=${g.exitCode ?? '-'}${g.parseError ? `\n   STDIN ERROR: ${g.parseError}` : ''}`)
   }

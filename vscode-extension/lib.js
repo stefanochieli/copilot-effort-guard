@@ -302,16 +302,18 @@ function voteLast(dir, vote) {
 
 // --- History ------------------------------------------------------------------------
 
-function dayKey(d) {
-  return new Date(d).toISOString().slice(0, 10)
-}
-
-// Turns and struggling turns per day for the last `days` days (oldest first, empty days included).
-function dailyHistory(log, days = 14, now = Date.now()) {
+// Turns and struggling turns per day for the last `days` days (oldest first, empty days
+// included). A day is the person's calendar day: `timeZone` defaults to the local one.
+function dailyHistory(log, days = 14, now = Date.now(), timeZone) {
+  // en-CA writes a date as yyyy-mm-dd. An unreadable time stamp makes format() throw.
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+  const dayKey = d => format.format(new Date(d))
   const out = []
   const index = new Map()
+  // Counted back on the calendar, not in 24 h steps: a day with a clock change is 23 or 25 h.
+  const today = Date.parse(`${dayKey(now)}T00:00:00Z`)
   for (let i = days - 1; i >= 0; i--) {
-    const day = dayKey(now - i * 86400000)
+    const day = new Date(today - i * 86400000).toISOString().slice(0, 10)
     index.set(day, out.length)
     out.push({ day, turns: 0, struggling: 0 })
   }
