@@ -32,6 +32,22 @@
         "powershell": "node src/effort-guard.mjs failure",
         "timeoutSec": 10
       }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "node src/effort-guard.mjs stop",
+        "powershell": "node src/effort-guard.mjs stop",
+        "timeoutSec": 10
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "node src/effort-guard.mjs end",
+        "powershell": "node src/effort-guard.mjs end",
+        "timeoutSec": 10
+      }
     ]
   }
 }
