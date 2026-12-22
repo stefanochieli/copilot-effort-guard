@@ -2,12 +2,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { emptyState, run } from '../src/effort-guard.mjs'
+import { isProbe } from '../src/benign.mjs'
 import { ignoresExitCode } from '../src/detect.mjs'
 import { redact } from '../src/redact.mjs'
 
@@ -78,4 +79,26 @@ test("this repository's hook file registers the same events as the installer", (
   const home = mkdtempSync(join(tmpdir(), 'eg-inst-'))
   execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/install.mjs', import.meta.url)), '--user'], { env: { ...process.env, COPILOT_HOME: home }, stdio: 'ignore' })
   assert.deepEqual(events(fileURLToPath(new URL('../.github/hooks/effort-guard.json', import.meta.url))), events(join(home, 'hooks', 'effort-guard.json')))
+})
+
+test('the daily history counts turns by local day', () => {
+  const lib = createRequire(import.meta.url)('../vscode-extension/lib.js')
+  const log = [{ ts: '2026-12-21T23:30:00Z', struggled: true }]
+  const now = Date.parse('2026-12-22T09:00:00Z')
+  assert.deepEqual(lib.dailyHistory(log, 2, now, 'Europe/Rome'), [{ day: '2026-12-21', turns: 0, struggling: 0 }, { day: '2026-12-22', turns: 1, struggling: 1 }])
+  assert.equal(lib.dailyHistory(log, 2, now, 'UTC')[0].turns, 1)
+  // Across the spring clock change every day appears once.
+  assert.deepEqual(lib.dailyHistory([], 3, Date.parse('2026-03-29T22:30:00Z'), 'Europe/Rome').map(d => d.day), ['2026-03-28', '2026-03-29', '2026-03-30'])
+})
+
+test('a probe after cd is still a probe', () => {
+  assert.ok(isProbe('cd web && ls dist'))
+  assert.ok(!isProbe('cd web && node build.js'))
+  assert.ok(!isProbe('npm test && ls out'))
+})
+
+test('installing into a folder that does not exist fails and creates nothing', () => {
+  const target = join(mkdtempSync(join(tmpdir(), 'eg-typo-')), 'no-such-repo')
+  assert.throws(() => execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/install.mjs', import.meta.url)), target], { stdio: 'ignore' }))
+  assert.equal(existsSync(target), false)
 })

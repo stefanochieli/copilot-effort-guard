@@ -2,6 +2,8 @@
 // or per repository in .effort-guard.json:
 //   { "benignErrors": ["PLAN_MISMATCH"], "probeCommands": ["javap"], "gapMinutes": 30 }
 // Matching is a case-insensitive substring test on the tool output.
+import { isTestCommand } from './detect.mjs'
+
 export const BENIGN_ERRORS = [
   'view_range out of bounds', // the view tool asked for lines past the end of a file
   'too large, not read', // the view tool refused a big file
@@ -140,7 +142,11 @@ export function isMissingCommand(text, exitCode, rules = errorRules()) {
   return t !== '' && rules.missing.some(s => t.includes(s))
 }
 
+const firstWord = segment => String(segment ?? '').trim().split(/\s+/)[0]?.replace(/^\.\//, '').toLowerCase() ?? ''
+
 export function isProbe(command, rules = errorRules()) {
-  const first = String(command ?? '').trim().split(/\s+/)[0]?.replace(/^\.\//, '').toLowerCase() ?? ''
-  return first !== '' && rules.probes.includes(first)
+  const cmd = String(command ?? '').slice(0, 4000)
+  if (rules.probes.includes(firstWord(cmd))) return true
+  // `cd web && ls dist`: the exit code is the last command's. Not for test/build lines.
+  return !isTestCommand(cmd) && rules.probes.includes(firstWord(cmd.split(/&&|[|;\n]/).filter(s => s.trim()).at(-1)))
 }
