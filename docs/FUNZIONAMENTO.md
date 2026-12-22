@@ -11,12 +11,13 @@ Copilot esegue lo script come hook, con il payload JSON su stdin.
 | `userPromptSubmitted` | `UserPromptSubmit` | Chiude il turno precedente, aggiorna la serie e il registro |
 | `postToolUse` | `PostToolUse` | Valuta l'esito del tool; consegna l'avviso in sospeso |
 | `postToolUseFailure`, `errorOccurred` | — | Segna il turno come faticoso |
+| `agentStop`, `sessionEnd` | `Stop` | Chiude il turno aperto della sessione (nel cloud: stampa il riepilogo) |
 
-L'evento è letto da `hook_event_name` quando c'è (VS Code), altrimenti dall'argomento nel file di configurazione (`prompt`, `tool`, `failure`).
+L'evento è letto da `hook_event_name` quando c'è (VS Code), altrimenti dall'argomento nel file di configurazione (`prompt`, `tool`, `failure`, `stop`, `end`).
 
 ## Cos'è un turno faticoso
 
-Un turno è tutto ciò che accade tra due prompt dell'utente. È faticoso se:
+Un turno va da un prompt dell'utente a quando l'agente finisce di rispondere (o al prompt successivo, se `agentStop` non arriva). È faticoso se:
 
 1. un tool fallisce (`resultType: "failure"`, `postToolUseFailure`, oppure `errorOccurred` con `errorContext` `tool_execution`: gli errori del modello, di sistema o di input non contano);
 2. un comando shell di test/build (`npm test`, `ng test`, `mvn`, `gradle`, `pytest`, `go test`, `cargo`, `dotnet`, `make`, `tsc`…) stampa un fallimento anche con exit code 0 (`FAIL`, `N failing`, `BUILD FAILURE`…). Comandi come `cat build.log` o `grep FAIL` non contano;

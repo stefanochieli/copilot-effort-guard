@@ -252,7 +252,7 @@ object EffortCore {
     private fun resetTurn(turn: Any?): Map<String, Any?> {
         val out = linkedMapOf<String, Any?>("struggled" to false, "reason" to null, "command" to null)
         val old = turn as? Map<*, *>
-        for (k in listOf("session", "agent", "plan", "episode")) old?.get(k)?.let { out[k] = it }
+        for (k in listOf("session", "agent", "plan", "episode", "gapMin")) old?.get(k)?.let { out[k] = it }
         out["ended"] = true
         return out
     }

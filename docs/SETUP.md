@@ -13,7 +13,7 @@ cd copilot-effort-guard
 node scripts/install.mjs --user
 ```
 
-Cosa fa: copia `effort-guard.mjs`, `detect.mjs` e `report.mjs` in `~/.copilot/effort-guard/` e scrive `~/.copilot/hooks/effort-guard.json`, con il percorso assoluto dello script (su Windows `%USERPROFILE%\.copilot\...`). Vale per tutti i progetti. Lo stato non finisce nei repository: sta in `~/.copilot/effort-guard/state/<cartella>`, una cartella per ogni directory di lavoro.
+Cosa fa: copia i moduli di `src/` in `~/.copilot/effort-guard/` e scrive `~/.copilot/hooks/effort-guard.json`, con il percorso assoluto dello script (su Windows `%USERPROFILE%\.copilot\...`). Vale per tutti i progetti. Lo stato non finisce nei repository: sta in `~/.copilot/effort-guard/state/<cartella>`, una cartella per ogni directory di lavoro.
 
 Poi:
 
@@ -29,7 +29,7 @@ Disinstallazione: `node scripts/install.mjs --user --uninstall` toglie il codice
 node scripts/install.mjs /percorso/del/repo
 ```
 
-Crea `.effort-guard-hooks/` e `.github/hooks/effort-guard.json` nel repository: committali e il team li riceve col normale `git pull`. Lo stato locale è in `.effort-guard/`: l'installer lo aggiunge al `.gitignore` del repo (con `--no-gitignore` non lo fa). Le estensioni per VS Code e IntelliJ leggono solo lo stato dell'installazione utente, non quello di `.effort-guard/`.
+Crea `.effort-guard-hooks/` e `.github/hooks/effort-guard.json` nel repository: committali e il team li riceve col normale `git pull`. Lo stato locale è in `.effort-guard/`: l'installer lo aggiunge al `.gitignore` del repo (con `--no-gitignore` non lo fa). Le estensioni per VS Code e IntelliJ leggono anche lo stato in `.effort-guard/` della cartella aperta.
 
 ## Configurazione
 
