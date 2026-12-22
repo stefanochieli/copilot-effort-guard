@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.12] — 2026-12-22
+
+### Correzioni
+
+- findings of the v0.20.11 review (#121)
+
 ## [0.20.11] — 2026-12-21
 
 ### Novità
