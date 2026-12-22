@@ -6,6 +6,7 @@ import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.time.Instant
+import java.time.ZoneId
 
 // Pure logic of the plugin (no IntelliJ imports, testable with plain JUnit).
 // It mirrors vscode-extension/lib.js: both read the state.json files written by the
@@ -41,6 +42,7 @@ fun sessionKind(source: String?): String? = when {
     source == "copilot@vscode" -> "Agent"
     source == "vscode-chat" -> "Chat"
     source == "copilot-app" -> "App"
+    source == "cloud" -> "Cloud"
     else -> null
 }
 
@@ -48,7 +50,17 @@ fun sessionKind(source: String?): String? = when {
  * One lane of the folder state: Copilot Chat (VS Code agent) or Copilot CLI. Each lane has
  * its own open turn, streak and clean run (see src/effort-guard.mjs).
  */
-data class LaneInfo(val kind: String, val label: String, val streak: Int, val calm: Int, val struggling: Boolean, val reason: String?, val last: String?)
+data class LaneInfo(
+    val kind: String,
+    val label: String,
+    val streak: Int,
+    val calm: Int,
+    val struggling: Boolean,
+    val reason: String?,
+    val last: String?,
+    /** `last` comes from a queue worktree of this project. */
+    val viaQueue: Boolean = false,
+)
 
 /** One closed turn of the log: when, whether it struggled, and why. */
 data class LogEntry(
@@ -59,12 +71,19 @@ data class LogEntry(
     val rework: Boolean = false,
     val reedits: Int = 0,
     val vote: String? = null,
+    val kind: String? = null,
+    val session: String? = null,
+    val agent: String? = null,
+    /** Minutes of the longest pause inside the turn (0: none). */
+    val pause: Double = 0.0,
+    /** The whole entry, for the CSV export. */
+    val raw: Map<String, Any?> = emptyMap(),
 )
 
 /** Result quality of the last rated turns (same rules as src/quality.mjs and lib.js). */
 data class Quality(val score: Int?, val level: String, val rated: Int, val counts: Map<String, Int>)
 
-/** Turns and struggling turns of one UTC day (yyyy-MM-dd). */
+/** Turns and struggling turns of one day (yyyy-MM-dd). */
 data class DayCount(val day: String, val turns: Int, val struggling: Int)
 
 data class EffortState(
@@ -112,6 +131,11 @@ data class EffortView(
     val quality: Quality = EffortCore.qualitySummary(emptyList()),
     val lastVote: String? = null,
     val lanes: List<LaneInfo> = emptyList(),
+    /** Pause minutes of each turn of the timeline (0: none). */
+    val pauses: List<Double> = emptyList(),
+    val pausedTurns: List<PausedTurn> = emptyList(),
+    val channels: List<ChannelStats> = emptyList(),
+    val queue: List<QueueSession> = emptyList(),
 )
 
 /** One state.json found on disk: its folder and the raw JSON (kept whole, so a reset loses nothing). */
@@ -135,6 +159,9 @@ object EffortCore {
                 e?.get("ts") as? String, e?.get("struggled") == true, e?.get("reason") as? String,
                 tests = e?.get("tests") as? String, rework = e?.get("rework") == true,
                 reedits = num(e?.get("reedits")) ?: 0, vote = e?.get("vote") as? String,
+                kind = e?.get("kind") as? String, session = e?.get("session") as? String, agent = e?.get("agent") as? String,
+                pause = (e?.get("pause") as? Number)?.toDouble() ?: 0.0,
+                raw = e?.entries?.associate { kv -> kv.key.toString() to kv.value }.orEmpty(),
             )
         }
         val log = entries.map { it.struggled }
@@ -228,7 +255,7 @@ object EffortCore {
         }
     }
 
-    private fun norm(p: String): String {
+    internal fun norm(p: String): String {
         val s = p.replace('\\', '/').trimEnd('/')
         val windows = Regex("^[a-zA-Z]:").containsMatchIn(s) || p.contains('\\')
         return if (windows) s.lowercase() else s
@@ -361,6 +388,8 @@ object EffortCore {
             action = action, hint = hint, messages = messages,
             kind = kind, session = state.session, sessions = state.sessions,
             cwd = state.cwd, updated = state.updated, resetAt = raw?.get("resetAt") as? String,
+            pauses = state.entries.takeLast(24).map { it.pause }, pausedTurns = Insights.pausedTurns(state.entries),
+            channels = Insights.byChannel(state.entries),
             history = dailyHistory(state.entries), reasons = reasonCounts(state.entries),
             quality = qualitySummary(state.entries), lastVote = state.entries.lastOrNull()?.vote,
             lanes = state.lanes,
@@ -394,14 +423,14 @@ object EffortCore {
         return null
     }
 
-    /** Turns per UTC day for the last `days` days, oldest first, empty days included (same as lib.js). */
-    fun dailyHistory(entries: List<LogEntry>, days: Int = 14, now: Instant = Instant.now()): List<DayCount> {
-        val today = now.atZone(java.time.ZoneOffset.UTC).toLocalDate()
+    /** Turns per local day for the last `days` days, oldest first, empty days included. */
+    fun dailyHistory(entries: List<LogEntry>, days: Int = 14, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): List<DayCount> {
+        val today = now.atZone(zone).toLocalDate()
         val keys = (days - 1 downTo 0).map { today.minusDays(it.toLong()).toString() }
         val turns = HashMap<String, Int>()
         val bad = HashMap<String, Int>()
         for (e in entries) {
-            val day = try { Instant.parse(e.ts ?: continue).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString() } catch (_: Exception) { continue }
+            val day = try { Instant.parse(e.ts ?: continue).atZone(zone).toLocalDate().toString() } catch (_: Exception) { continue }
             turns.merge(day, 1, Int::plus)
             if (e.struggled) bad.merge(day, 1, Int::plus)
         }

@@ -2,6 +2,7 @@ package com.stefanochieli.effortguard.core
 
 import java.nio.file.Files
 import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -168,7 +169,7 @@ class EffortCoreTest {
         for (h in shared["history"] as List<*>) {
             val case = h as Map<*, *>
             val entries = EffortCore.toState(mapOf("log" to case["log"])).entries
-            val days = EffortCore.dailyHistory(entries, (case["days"] as Number).toInt(), Instant.parse(case["now"] as String))
+            val days = EffortCore.dailyHistory(entries, (case["days"] as Number).toInt(), Instant.parse(case["now"] as String), ZoneOffset.UTC)
             val expected = (case["expected"] as List<*>).map {
                 val d = it as Map<*, *>
                 DayCount(d["day"] as String, (d["turns"] as Number).toInt(), (d["struggling"] as Number).toInt())

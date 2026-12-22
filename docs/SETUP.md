@@ -55,7 +55,7 @@ node ~/.copilot/effort-guard/effort-guard.mjs reset      # azzera le serie dopo 
 
 Con l'estensione VS Code non serve fare niente: quando il Marketplace la aggiorna, all'avvio successivo anche gli hook per utente passano alla stessa versione (impostazione `effortGuard.autoUpdateHooks`, attiva di default). VS Code chiede di ricaricare la finestra solo se cambia il file degli hook, e in quel caso va riavviata anche la Copilot CLI. Una copia installata più nuova dell'estensione non viene toccata.
 
-Senza estensione (per esempio solo IntelliJ): `git pull` nel clone e ripeti `node scripts/install.mjs --user`, che sovrascrive i file installati. Gli hook per la cloud agent in un repository non si aggiornano da soli: vanno rigenerati con `install.mjs <repo> --cloud` e committati.
+Anche il plugin IntelliJ aggiorna da solo la copia per utente. Senza estensione né plugin: `git pull` nel clone e ripeti `node scripts/install.mjs --user`, che sovrascrive i file installati. Gli hook per la cloud agent in un repository non si aggiornano da soli: vanno rigenerati con `install.mjs <repo> --cloud` e committati.
 
 ## Verificare che sia attivo
 
@@ -88,4 +88,4 @@ Per avere un indicatore sempre visibile (barra `▰▱▱ 1/3` che cambia colore
 
 ## Plugin per IntelliJ e gli altri IDE JetBrains
 
-Lo stesso indicatore esiste come plugin per IntelliJ IDEA (e per gli altri IDE basati sulla IntelliJ Platform, versione 2024.2 o successiva): voce nella status bar, tool window *Effort Guard* con barra, cronologia, consiglio e sessioni, pulsante *Reset* e notifiche. Legge lo stesso stato degli hook, quindi va installato dopo di loro: vedi [`intellij-plugin/`](../intellij-plugin/README.md). Gli hook vanno comunque installati con `node scripts/install.mjs --user`.
+Lo stesso indicatore esiste come plugin per IntelliJ IDEA (e per gli altri IDE basati sulla IntelliJ Platform, versione 2024.2 o successiva): voce nella status bar, tool window *Effort Guard* con barra, cronologia, consiglio e sessioni, pulsante *Reset* e notifiche. Legge lo stesso stato degli hook e li contiene: si installano e si aggiornano dal plugin (vedi [`intellij-plugin/`](../intellij-plugin/README.md)), oppure con `node scripts/install.mjs --user`.

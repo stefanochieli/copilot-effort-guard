@@ -8,12 +8,14 @@
     <ul>
       <li>Status bar: <code>🟢 ▰▱▱ 1/3</code>, a segmented bar of struggling turns in a row, with a colour per state.</li>
       <li>Tool window <b>Effort Guard</b>: big bar, progress towards a clean run, coloured history of the last turns, advice, Chat and CLI side by side (each with its own streak) and sessions.</li>
+      <li>Struggle and result quality by channel, sessions of the queue worktrees, pauses inside turns, CSV export.</li>
+      <li>Installs and updates the Copilot hooks itself (Node.js 20 or later).</li>
       <li>Advice in two steps: raise the thinking effort, then switch to a more powerful model; downgrade when the task looks easy.</li>
       <li><b>Reset</b> button (and <i>Tools | Effort Guard: Reset</i>) after changing model or thinking effort.</li>
     </ul>
     It reads the state written by the hooks of
     <a href="https://github.com/stefanochieli/copilot-effort-guard">copilot-effort-guard</a>
-    (<code>node scripts/install.mjs --user</code>), so the hooks must be installed first.
+    (bundled in the plugin, installed per user from the tool window).
     Works with the Copilot CLI run from the IDE terminal, and with any Copilot agent that runs the hooks.
     ]]></description>
 
