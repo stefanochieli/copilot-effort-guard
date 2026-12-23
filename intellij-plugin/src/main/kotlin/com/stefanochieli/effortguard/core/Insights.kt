@@ -18,6 +18,16 @@ data class ChannelStats(
     val history: List<DayCount>,
 )
 
+/** Turns of one agent (column `agent` of the CSV), so its model is chosen on its own numbers. */
+data class AgentStats(
+    val agent: String,
+    val turns: Int,
+    val struggling: Int,
+    val rate: Int,
+    val quality: Quality,
+    val reasons: List<Pair<String, Int>>,
+)
+
 /** A turn with a pause (or a sleeping PC) inside: its duration is not the agent's work. */
 data class PausedTurn(val ts: String?, val kind: String?, val session: String?, val agent: String?, val minutes: Double)
 
@@ -38,6 +48,13 @@ object Insights {
             )
         }
     }
+
+    /** Turns without an agent are left out; most turns first. */
+    fun byAgent(entries: List<LogEntry>): List<AgentStats> =
+        entries.filter { !it.agent.isNullOrEmpty() }.groupBy { it.agent!! }.map { (agent, own) ->
+            val bad = own.count { it.struggled }
+            AgentStats(agent, own.size, bad, Math.round(bad * 100.0 / own.size).toInt(), EffortCore.qualitySummary(own), EffortCore.reasonCounts(own).take(2))
+        }.sortedWith(compareByDescending<AgentStats> { it.turns }.thenBy { it.agent })
 
     /** The paused turns among the last `last`, newest first. */
     fun pausedTurns(entries: List<LogEntry>, last: Int = 24): List<PausedTurn> =

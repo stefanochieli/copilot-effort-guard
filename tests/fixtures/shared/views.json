@@ -98,7 +98,7 @@
       "level": "calm",
       "action": "down",
       "bar": "▱▱▱",
-      "hint": "8 clean turns in a row, the task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens. (CLI session)"
+      "hint": "8 turns with code changes and green tests, none struggling: the task looks easy, downgrade to a lighter model or lower the thinking effort to save tokens. (CLI session)"
     },
     {
       "name": "threshold above ten is capped",
@@ -174,7 +174,7 @@
       "level": "calm",
       "action": "down",
       "bar": "▱▱▱",
-      "hint": "8 clean turns in a row, the task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens. (CLI session)"
+      "hint": "8 turns with code changes and green tests, none struggling: the task looks easy, downgrade to a lighter model or lower the thinking effort to save tokens. (CLI session)"
     }
   ],
   "notify": [

@@ -14,6 +14,7 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.stefanochieli.effortguard.core.AgentStats
 import com.stefanochieli.effortguard.core.ChannelStats
 import com.stefanochieli.effortguard.core.DayCount
 import com.stefanochieli.effortguard.core.EffortCore
@@ -194,6 +195,18 @@ private fun channelsHtml(channels: List<ChannelStats>): String {
     return "<html><table cellpadding='2'><tr><td></td><td>turns</td><td>struggling</td><td>quality</td><td>main causes</td></tr>$rows</table></html>"
 }
 
+/** Turns, struggle rate, quality and main causes of each agent; empty when no turn names one. */
+private fun agentsHtml(agents: List<AgentStats>, withQueue: Boolean): String {
+    if (agents.isEmpty()) return ""
+    val rows = agents.joinToString("") { a ->
+        val why = a.reasons.joinToString(", ") { "${it.first} ${it.second}" }.ifEmpty { "-" }
+        "<tr><td><b>${StringUtil.escapeXmlEntities(a.agent)}</b></td><td>${a.turns}</td><td>${a.rate}%</td><td>${a.quality.score?.let { "$it%" } ?: "-"}</td>" +
+            "<td>${StringUtil.escapeXmlEntities(why)}</td></tr>"
+    }
+    val note = if (withQueue) "This folder and its queue worktrees." else ""
+    return "<html><table cellpadding='2'><tr><td></td><td>turns</td><td>struggling</td><td>quality</td><td>main causes</td></tr>$rows</table>$note</html>"
+}
+
 /** Content of the Effort Guard tool window; refreshed every time the monitor reads new state. */
 class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
     private val monitor = project.service<EffortMonitor>()
@@ -223,6 +236,8 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
     private val channelsTitle = JBLabel()
     private val channelsLabel = JBLabel()
     private val channelCharts = JPanel()
+    private val agentsTitle = JBLabel()
+    private val agentsLabel = JBLabel()
     private val charts = HashMap<String, Pair<JBLabel, HistoryChart>>()
     private val exportButton = JButton("Export CSV…")
     private val installButton = JButton()
@@ -291,7 +306,7 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         column.add(header)
         column.add(JPanel().apply { isOpaque = false; preferredSize = Dimension(0, JBUI.scale(8)); maximumSize = preferredSize })
         column.add(bar)
-        column.add(title("CLEAN RUN"))
+        column.add(title("GREEN CODE TURNS"))
         column.add(calmTitle)
         column.add(calmBar)
         column.add(title("RESULT QUALITY"))
@@ -329,6 +344,14 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         channelCharts.isOpaque = false
         channelCharts.alignmentX = LEFT_ALIGNMENT
         column.add(channelCharts)
+        agentsTitle.text = "BY AGENT"
+        agentsTitle.foreground = UIUtil.getContextHelpForeground()
+        agentsTitle.font = agentsTitle.font.deriveFont(agentsTitle.font.size2D - 1f)
+        agentsTitle.alignmentX = LEFT_ALIGNMENT
+        agentsTitle.border = JBUI.Borders.emptyTop(12)
+        agentsLabel.alignmentX = LEFT_ALIGNMENT
+        column.add(agentsTitle)
+        column.add(agentsLabel)
         column.add(title("CHAT, CLI AND SESSIONS"))
         column.add(sessionsArea)
         column.add(resetButton)
@@ -376,7 +399,7 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         bar.segments = view.segments
         bar.filled = view.filled
         bar.color = color
-        calmTitle.text = "${view.calm}/${view.calmThreshold} clean turns in a row"
+        calmTitle.text = "${view.calm}/${view.calmThreshold} turns with code changes and green tests"
         calmBar.fraction = view.calm.toDouble() / view.calmThreshold.coerceAtLeast(1)
         calmBar.color = hex(Level.CALM.hex)
         timeline.turns = view.timeline
@@ -392,6 +415,10 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         channelsLabel.isVisible = channels.isNotEmpty()
         channelsLabel.text = channels
         renderChannelCharts(view.channels)
+        val agents = agentsHtml(view.agents, view.agentsWithQueue)
+        agentsTitle.isVisible = agents.isNotEmpty()
+        agentsLabel.isVisible = agents.isNotEmpty()
+        agentsLabel.text = agents
         val timelineHeight = maxOf(JBUI.scale(22), timeline.heightFor(maxOf(width - JBUI.scale(24), 100)))
         timeline.preferredSize = Dimension(timeline.preferredSize.width, timelineHeight)
         timeline.maximumSize = Dimension(Int.MAX_VALUE, timelineHeight)
@@ -434,7 +461,7 @@ class EffortPanel(project: Project) : JPanel(BorderLayout()), Disposable {
         reasonsArea.isVisible = view.reasons.isNotEmpty()
         reasonsArea.text = "Why it struggled: " + view.reasons.joinToString(", ") { "${it.first} ${it.second}" }
         thresholdsButton.text = "Thresholds (${view.threshold} / ${view.calmThreshold})…"
-        captureButton.text = if (monitor.capture) "Stop capturing payloads" else "Capture payloads"
+        captureButton.text = monitor.captureUntil?.let { "Stop capturing payloads (off by itself ${Insights.whenText(it.toString())})" } ?: "Capture payloads"
         val sessions = view.sessions.mapIndexed { i, s ->
             "${s.kind ?: s.source} / ${s.id}${if (i == 0) " (latest)" else ""}  ${EffortCore.ageText(s.last)}"
         }

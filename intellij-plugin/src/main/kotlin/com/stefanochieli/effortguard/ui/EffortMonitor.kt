@@ -28,6 +28,7 @@ import com.stefanochieli.effortguard.core.Worktree
 import java.awt.datatransfer.StringSelection
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -52,6 +53,11 @@ class EffortMonitor(private val project: Project) : Disposable {
     /** True while the hooks save every payload (flag file next to the hooks). */
     @Volatile
     var capture: Boolean = false
+        private set
+
+    /** When the running capture switches itself off; null when it is off. */
+    @Volatile
+    var captureUntil: Instant? = null
         private set
 
     /** State of the installed hooks, checked once a minute; null before the first check. */
@@ -98,8 +104,10 @@ class EffortMonitor(private val project: Project) : Disposable {
             slowChecks(folders)
             val state = found?.state
             currentDir = found?.dir
-            capture = EffortCore.captureOn(EffortCore.copilotHome())
-            view = Queue.withActivity(EffortCore.computeView(state, found?.raw), projects, worktrees)
+            captureUntil = EffortCore.captureExpiry(EffortCore.copilotHome())
+            capture = captureUntil != null
+            val own = Queue.withActivity(EffortCore.computeView(state, found?.raw), projects, worktrees)
+            view = Queue.withAgents(own, found, projects, worktrees)
                 .copy(queue = Queue.sessions(projects, worktrees))
             // Compared with the previous state of the same folder only: the first look at a
             // project (IDE just opened) is not news.
@@ -211,7 +219,7 @@ class EffortMonitor(private val project: Project) : Disposable {
             val on = EffortCore.setCapture(EffortCore.copilotHome(), !EffortCore.captureOn(EffortCore.copilotHome()))
             refresh()
             show(
-                if (on) "Payload capture is on. Use Copilot (Chat and CLI) for a few prompts with a tool each, then press Copy payload summary. Switch it off afterwards."
+                if (on) "Payload capture is on. Use Copilot (Chat and CLI) for a few prompts with a tool each, then press Copy payload summary. It switches itself off after 24 hours."
                 else "Payload capture is off.",
                 NotificationType.INFORMATION,
             )
@@ -286,7 +294,7 @@ class EffortMonitor(private val project: Project) : Disposable {
             return text.trim().toInt()
         }
         val threshold = ask("Struggling turns in a row before the warning", (current["threshold"] as? Number)?.toInt() ?: view.threshold, 1, 100) ?: return
-        val calm = ask("Clean turns in a row before suggesting a lighter model", (current["calmThreshold"] as? Number)?.toInt() ?: view.calmThreshold, 2, 1000) ?: return
+        val calm = ask("Turns with code changes and green tests before suggesting a lighter model", (current["calmThreshold"] as? Number)?.toInt() ?: view.calmThreshold, 2, 1000) ?: return
         try {
             val file = EffortCore.writeConfig(folder, threshold, calm)
             show("Thresholds $threshold / $calm saved in ${file.fileName}; they apply from the next Copilot event.", NotificationType.INFORMATION)

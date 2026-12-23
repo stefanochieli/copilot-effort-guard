@@ -19,11 +19,12 @@ import { looksLikeTestFailure, isTestCommand, isTestSuccess, exitCodeOf, ignores
 import { errorRules, isBenignError, isMissingCommand, isProbe, isMissingRead, isDenied, isCheckScript, CHECK_REPEAT } from './benign.mjs'
 import { formatDoctor, renderBar } from './report.mjs'
 import { redact, clip } from './redact.mjs'
-import { isEditTool, editedFiles, qualitySummary } from './quality.mjs'
+import { isEditTool, editedPaths, hashPath, isTestFile, isCodeFile, qualitySummary } from './quality.mjs'
 import { suggestRerun } from './rerun.mjs'
 
 const DEFAULT_THRESHOLD = 3
 const DEFAULT_CALM = 8
+const CALM_RULE = 2
 const LOG_LIMIT = 500
 const COMMAND_LIMIT = 200
 // The suggested rerun of the failed tests only: redacted and clipped like a command.
@@ -232,7 +233,7 @@ export function touchSession(sessions, session, now = new Date(), limit = 5) {
 // last, so older extensions keep working.
 export const LANES = ['agent', 'chat', 'cli', 'app']
 const LANE_NAME = { agent: 'Agent', chat: 'Chat', cli: 'CLI', app: 'App' }
-const LANE_KEYS = ['turn', 'streak', 'calm', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId', 'checkFails']
+const LANE_KEYS = ['turn', 'streak', 'calm', 'calmRule', 'pendingWarning', 'pendingRerun', 'lastPromptKey', 'recentFiles', 'started', 'sessionId', 'checkFails']
 
 // A new episode starts after a pause (no hook of this lane for gapMinutes) or, when
 // asked for, when another session takes over the lane: the streak starts from zero,
@@ -321,7 +322,7 @@ function shellIdOf(args, text = '') {
 }
 
 // Keys of the open turn carried from one tool event to the next.
-const TURN_KEYS = ['checkExits', 'runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'gapMin', 'ended', 'testsVia', 'lastAt']
+const TURN_KEYS = ['testFiles', 'code', 'checkExits', 'runs', 'redRuns', 'reds', 'maxReds', 'pause', 'session', 'agent', 'plan', 'redFiles', 'fixed', 'missingReads', 'denied', 'lastShell', 'shells', 'finalExit', 'episode', 'gapMin', 'ended', 'testsVia', 'lastAt']
 
 export function onTool(state, payload, { failed: failedEvent = false, rules = errorRules(), cwd = null } = {}) {
   // errorOccurred also reports model, system and user-input errors: only a failed
@@ -349,8 +350,12 @@ export function onTool(state, payload, { failed: failedEvent = false, rules = er
   // outcome of the last test/build command.
   const quality = {}
   if (!failed && isEditTool(tool)) {
-    const files = editedFiles(args, rules.reeditIgnore ?? [], cwd)
+    const paths = editedPaths(args, rules.reeditIgnore ?? [], cwd)
+    const files = [...new Set(paths.map(hashPath))]
     if (files.length) quality.files = [...new Set([...(state.turn.files ?? []), ...files])].slice(0, 200)
+    const tests = paths.filter(isTestFile).map(hashPath)
+    if (tests.length) quality.testFiles = [...new Set([...(state.turn.testFiles ?? []), ...tests])].slice(0, 200)
+    if (paths.some(isCodeFile)) quality.code = true
     // A file edited before a red test run and edited again after it: a fix of the
     // agent's own work inside the turn, counted with the re-edits.
     const again = files.filter(f => state.turn.redFiles?.includes(f))
@@ -518,11 +523,16 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   const reason = struggled ? state.turn.reason : null
   const command = struggled ? state.turn.command : null
   const streak = struggled ? state.streak + 1 : 0
-  // Consecutive clean turns: a long calm run suggests the task is easy.
-  const calm = struggled ? 0 : (state.calm ?? 0) + 1
+  // The calm run suggests the task is easy, so it only counts turns that prove it: code
+  // changed and tests green. A struggle resets it; other turns (reading, planning, review)
+  // leave it where it is, because a clean one says nothing about how hard the task was.
+  // calmRule 2: a count made by the older rule (every clean turn) starts again from zero.
+  const proof = !struggled && state.turn.tests === 'green' && Boolean(state.turn.code)
+  const before = state.calmRule === CALM_RULE ? (state.calm ?? 0) : 0
+  const calm = struggled ? 0 : before + (proof ? 1 : 0)
   const notice =
-    calm === calmThreshold
-      ? `effort-guard: ${calm} clean turns in a row. The task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.`
+    proof && calm === calmThreshold
+      ? `effort-guard: ${calm} turns with code changes and green tests, none struggling. The task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.`
       : null
   // The row says when the turn ended: its last event (prompt or tool), not the moment it
   // is written. A turn left open until the next prompt of the lane (no agentStop or
@@ -557,7 +567,12 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   if (state.turn.gapMin) entry.gapMin = state.turn.gapMin
   // Re-edits: files of earlier turns of the session edited again, plus files edited
   // again after a red test run inside this turn.
-  const again = new Set([...reedits(files, state.recentFiles, turnSession), ...(state.turn.fixed ?? [])]).size
+  // With the tests green at the end, test files are left out: a test written to see it fail
+  // and then completed is not rework. Production files written again still count.
+  const exempt = new Set(tests === 'green' ? (state.turn.testFiles ?? []) : [])
+  const counted = (files ?? []).filter(f => !exempt.has(f))
+  const fixed = (state.turn.fixed ?? []).filter(f => !exempt.has(f))
+  const again = new Set([...reedits(counted, state.recentFiles, turnSession), ...fixed]).size
   if (again) entry.reedits = again
   // Rework: the same file written again after a red test or a failed command, by the
   // same session. Inside the turn it marks this turn; when the earlier turn ended red or
@@ -565,9 +580,9 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
   // the next prompt says is not read: only files and results count.
   let log = state.log
   let reworkOf = null
-  if (state.turn.fixed?.length) entry.rework = true
+  if (fixed.length) entry.rework = true
   const prev = files?.length ? (state.recentFiles ?? []).findLast(r => !Array.isArray(r) && (r?.s ?? null) === turnSession) : null
-  if (prev?.bad && prev.ts && prev.f?.some(f => files.includes(f))) {
+  if (prev?.bad && prev.ts && prev.f?.some(f => counted.includes(f))) {
     const i = log.findLastIndex(e => e.ts === prev.ts && (e.session ?? null) === turnSession)
     if (i >= 0) {
       log = [...log]
@@ -592,6 +607,7 @@ export function closeTurn(state, threshold, now = new Date(), calmThreshold = DE
       turn: { struggled: false, reason: null, command: null },
       streak,
       calm,
+      calmRule: CALM_RULE,
       log: [...log, entry].slice(-LOG_LIMIT),
       pendingWarning: warning,
       // Handed to the model with the warning: the last red run's narrower command.
@@ -838,16 +854,22 @@ function withLock(path, fn) {
 // (no need to restart VS Code with an environment variable). The variable still wins.
 export const CAPTURE_FLAG = 'debug-capture'
 
-function debugMode() {
+// A capture switched on with the flag file stops by itself: it was easy to forget it on.
+// The variable is the person's own choice and stays as long as it is set.
+export const CAPTURE_HOURS = 24
+
+function debugMode(now = Date.now()) {
   const env = process.env.EFFORT_GUARD_DEBUG
   if (env) {
     return env
   }
   try {
-    return existsSync(join(homeDir(), CAPTURE_FLAG)) ? '1' : ''
-  } catch {
-    return ''
-  }
+    const flag = join(homeDir(), CAPTURE_FLAG)
+    // The flag's time stamp is when the capture was switched on.
+    if (now - statSync(flag).mtimeMs < CAPTURE_HOURS * 3_600_000) return '1'
+    rmSync(flag, { force: true })
+  } catch {}
+  return ''
 }
 
 // EFFORT_GUARD_DEBUG=1 keeps every raw payload, so the real field names of a

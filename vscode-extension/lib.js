@@ -156,15 +156,29 @@ function captureFlag(home) {
   return path.join(home, 'effort-guard', CAPTURE_FLAG)
 }
 
-function captureOn(home) {
-  return fs.existsSync(captureFlag(home))
+// Same limit as the hooks: a flag older than this is removed and the capture is off.
+const CAPTURE_HOURS = 24
+
+// When the running capture stops (ms since epoch), or null when it is off.
+function captureExpiry(home, now = Date.now()) {
+  const file = captureFlag(home)
+  try {
+    const until = fs.statSync(file).mtimeMs + CAPTURE_HOURS * 3600000
+    if (now < until) return until
+    fs.rmSync(file, { force: true })
+  } catch {}
+  return null
+}
+
+function captureOn(home, now = Date.now()) {
+  return captureExpiry(home, now) !== null
 }
 
 function setCapture(home, on) {
   const file = captureFlag(home)
   if (on) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, 'Payload capture is on: delete this file (or use the extension button) to stop it.\n')
+    fs.writeFileSync(file, `Payload capture is on: it stops by itself after ${CAPTURE_HOURS} hours, or delete this file (or use the extension button).\n`)
   } else {
     fs.rmSync(file, { force: true })
   }
@@ -355,6 +369,45 @@ function byChannel(log) {
   })
 }
 
+// The log split by the agent that ran the turn (column `agent` of the CSV), so the model of
+// each agent can be chosen on its own numbers. Turns without an agent are left out.
+function byAgent(log) {
+  const groups = new Map()
+  for (const e of log ?? []) {
+    if (!e?.agent) continue
+    if (!groups.has(e.agent)) groups.set(e.agent, [])
+    groups.get(e.agent).push(e)
+  }
+  return [...groups]
+    .map(([agent, entries]) => {
+      const struggling = entries.filter(e => e.struggled).length
+      return { agent, turns: entries.length, struggling, rate: Math.round((struggling / entries.length) * 100), quality: qualitySummary(entries), reasons: reasonCounts(entries).slice(0, 2) }
+    })
+    .sort((a, b) => b.turns - a.turns || a.agent.localeCompare(b.agent))
+}
+
+// Queue agents run in their own worktree, with their own state: the table by agent reads
+// the folder's log together with the logs of its queue worktrees.
+function withQueueAgents(view, current, projects, worktrees) {
+  const extra = (projects ?? []).filter(p => p.dir !== current?.dir && p.state?.cwd && (worktrees ?? []).some(wt => isInside(p.state.cwd, wt.folder)))
+  if (!view || !extra.length) return view
+  const log = [current, ...extra].flatMap(p => p?.state?.log ?? []).sort((a, b) => String(a?.ts ?? '').localeCompare(String(b?.ts ?? '')))
+  return { ...view, agents: byAgent(log), agentsWithQueue: true }
+}
+
+function agentsHtml(agents, withQueue) {
+  if (!agents?.length) return ''
+  const rows = agents
+    .map(a => {
+      const q = a.quality.score === null ? '-' : `${a.quality.score}%`
+      const why = a.reasons.map(r => `${esc(r.reason)} ${r.count}`).join(', ') || '-'
+      return `<tr><th>${esc(a.agent)}</th><td>${a.turns}</td><td>${a.rate}%</td><td>${esc(q)}</td><td class="muted">${why}</td></tr>`
+    })
+    .join('')
+  return `<h4>By agent</h4>
+<table class="channels"><tr><th></th><th>turns</th><th>struggling</th><th>quality</th><th>main causes</th></tr>${rows}</table>${withQueue ? '<div class="muted">This folder and its queue worktrees.</div>' : ''}`
+}
+
 // Most frequent reasons of struggling turns, most frequent first.
 function reasonCounts(log) {
   const counts = {}
@@ -498,6 +551,7 @@ function computeView(stateIn, fallbackThreshold = 3) {
     history: dailyHistory(log),
     reasons: reasonCounts(log),
     channels: byChannel(log),
+    agents: byAgent(log),
     quality: qualitySummary(log),
     lastVote: log.length ? log[log.length - 1].vote ?? null : null,
   }
@@ -510,7 +564,7 @@ function adviceMessages(streak, threshold, calm) {
   return {
     warn: `${Math.max(streak, threshold)} struggling turns in a row: raise the thinking / reasoning effort, the task may need more deliberation.`,
     escalate: `${Math.max(streak, threshold * 2)} struggling turns in a row, more thinking did not help: switch to a more powerful model.`,
-    calm: `${calm} clean turns in a row, the task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.`,
+    calm: `${calm} turns with code changes and green tests, none struggling: the task looks easy, downgrade to a lighter model or lower the thinking effort to save tokens.`,
   }
 }
 
@@ -798,7 +852,7 @@ function renderHtml(view, now = Date.now()) {
 </style></head><body>
 <div class="level"><b>${esc(view.label)}</b>${badge}<span class="count">${view.streak}/${view.threshold} struggling turns in a row</span></div>
 <div class="bar">${segs}</div>
-<h4>Clean run (${view.calm}/${view.calmThreshold})</h4>
+<h4 title="Turns with code changes and green tests since the last struggling one">Green code turns (${view.calm}/${view.calmThreshold})</h4>
 <div class="calm"><i></i></div>
 ${lanes}
 ${qualityHtml(view)}
@@ -808,11 +862,12 @@ ${pauseNote}
 ${pausedTurnsHtml(view.pausedTurns)}
 ${view.hint ? `<div class="hint">${esc(view.hint)}</div>` : ''}
 ${channelsHtml(view.channels)}
+${agentsHtml(view.agents, view.agentsWithQueue)}
 ${sessions ? `<h4>Sessions in this folder${view.queue?.length ? ' and its queue' : ''}</h4><ul>${sessions}</ul><div class="muted">${esc(sessionsNote)}</div>` : ''}
 ${view.history?.some(d => d.turns) ? `<h4>Last ${view.history.length} days</h4>${historySvg(view.history)}<div class="muted">${esc(view.history[0].day)} \u2192 ${esc(view.history.at(-1).day)} \u00b7 red: struggling turns</div>` : ''}
 ${view.reasons?.length ? `<h4>Why it struggled</h4><ul>${view.reasons.map(r => `<li>${esc(r.reason)}: ${r.count}</li>`).join('')}</ul>` : ''}
 ${view.hooks && !view.hooks.installed ? `<div class="hint">The Copilot hooks are not installed, so there is nothing to show yet.<button data-msg="install">Install hooks</button></div>` : ''}
-${view.capture ? `<div class="hint">Payload capture is <b>on</b>: the hooks save every event (secrets masked) so the real field names can be checked. Switch it off when you are done.</div>` : ''}
+${view.capture ? `<div class="hint">Payload capture is <b>on</b>${view.captureUntil ? ` until ${esc(whenText(new Date(view.captureUntil).toISOString()))}, then it switches itself off` : ''}: the hooks save every event (secrets masked) so the real field names can be checked.</div>` : ''}
 ${view.hooks?.outdated ? `<div class="hint">The installed hooks are older than this extension.<button data-msg="install">Update hooks</button></div>` : ''}
 <button id="reset" data-msg="reset" title="Use it after changing model or thinking effort">Reset after changing model / thinking</button>
 <div class="row"><button data-msg="capture" class="secondary" title="Saves the raw hook payloads (secrets masked) so the field names Copilot really sends can be checked">${view.capture ? 'Stop capturing payloads' : 'Capture payloads'}</button><button data-msg="payloads" class="secondary" title="Copies the shape of the captured payloads (field names and types, no values) to the clipboard">Copy payload summary</button></div>
@@ -862,4 +917,4 @@ function withHookLocation(current, dir) {
   return { ...base, [key ?? dir]: true }
 }
 
-module.exports = { projectGroup, minutesText, whenText, pausedTurnsHtml, queueWorktrees, queueSessions, withQueueActivity, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
+module.exports = { projectGroup, minutesText, whenText, pausedTurnsHtml, queueWorktrees, queueSessions, withQueueActivity, withHookLocation, captureFlag, captureOn, setCapture, payloadSummaryCommand, qualityOf, qualitySummary, voteLast, byAgent, withQueueAgents, captureExpiry, QUALITY_HEX, hooksStatus, readConfig, writeConfig, validateThreshold, dailyHistory, reasonCounts, toCsv, historySvg, CONFIG_FILE, readState, resetProject, sessionKind, copilotHome, readProjects, findState, computeView, byChannel, levelOf, textBar, renderHtml, shouldNotify, formatReport, isInside, LEVEL_THEME_COLOR, LEVEL_HEX }
