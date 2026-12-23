@@ -86,6 +86,14 @@ object Queue {
             .sortedByDescending { it.session.last.orEmpty() }
             .take(limit)
 
+    /** Queue agents keep their own state: the table by agent reads their logs with the folder's. */
+    fun withAgents(view: EffortView, current: Project?, projects: List<Project>, worktrees: List<Worktree>): EffortView {
+        val extra = inQueue(projects, worktrees).map { it.second }.distinctBy { it.dir }.filter { it.dir != current?.dir }
+        if (extra.isEmpty()) return view
+        val entries = (listOfNotNull(current) + extra).flatMap { it.state.entries }.sortedBy { it.ts.orEmpty() }
+        return view.copy(agents = Insights.byAgent(entries), agentsWithQueue = true)
+    }
+
     /**
      * "last hook" of each lane counts the queue worktrees too: the queue runs in its own folder,
      * so the main folder's lane can look idle while the queue's agent has just worked. Only the

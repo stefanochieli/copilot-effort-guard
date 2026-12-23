@@ -50,6 +50,28 @@ class ParityTest {
     }
 
     @Test
+    fun byAgentCountsTheQueueWorktreesAndTheCaptureExpires() {
+        val log = entries(
+            """[{"struggled":false},{"struggled":true,"reason":"tool_error","agent":"implementer","tests":"green"},{"struggled":false,"agent":"implementer"},{"struggled":false,"agent":"validator"}]""",
+        )
+        assertEquals(
+            listOf(listOf("implementer", 2, 50, 100), listOf("validator", 1, 0, null)),
+            Insights.byAgent(log).map { listOf(it.agent, it.turns, it.rate, it.quality.score) },
+        )
+        val main = Project(Path.of("main"), mapOf("cwd" to "/p/app", "log" to emptyList<Any?>()))
+        val queue = Project(Path.of("queue"), mapOf("cwd" to "/p/app-agent", "log" to listOf(mapOf("struggled" to false, "agent" to "implementer"))))
+        val view = Queue.withAgents(EffortCore.computeView(main.state), main, listOf(main, queue), listOf(Worktree("/p/app-agent", "app-agent", null)))
+        assertEquals(listOf("implementer"), view.agents.map { it.agent })
+        assertTrue(view.agentsWithQueue)
+
+        val home = Files.createTempDirectory("eg-capture")
+        EffortCore.setCapture(home, true)
+        val until = assertNotNull(EffortCore.captureExpiry(home))
+        assertFalse(EffortCore.captureOn(home, until.plusSeconds(1)))
+        assertFalse(Files.exists(EffortCore.captureFlag(home)))
+    }
+
+    @Test
     fun csvHasTheSameColumnsAsVsCode() {
         val raw = Json.parseObject(
             """{"cwd":"/no/a,b","log":[{"ts":"t2","struggled":false,"reason":null,"streak":0,"tests":"green","kind":"cli","session":"ab12","agent":"reviewer","episode":"gap","cleared":"tool_error","pause":149,"plan":"current-plan.md","missingReads":2,"files":3,"denied":1,"gapMin":149}]}""",

@@ -4,7 +4,7 @@
 
 Gli hook di [copilot-effort-guard](https://github.com/stefanochieli/copilot-effort-guard#readme) osservano i turni dell'agente Copilot (tool falliti, test che non passano, stesso comando fallito due volte), sia nella **Copilot Chat** (modalità agent) sia nella **Copilot CLI**, anche quando lavorano in parallelo nella stessa cartella. Gli hook non possono disegnare nulla in VS Code: questa estensione legge il loro stato e lo mostra in una barra colorata, in un pannello laterale e in notifiche.
 
-| Il pannello a soglia raggiunta | Il pannello dopo molti turni puliti |
+| Il pannello a soglia raggiunta | Il pannello dopo molti turni di codice con test verdi |
 |---|---|
 | ![Pannello Effort Guard: il modello fatica](https://raw.githubusercontent.com/stefanochieli/copilot-effort-guard/main/vscode-extension/media/screenshot-warn.png) | ![Pannello Effort Guard: il task è facile](https://raw.githubusercontent.com/stefanochieli/copilot-effort-guard/main/vscode-extension/media/screenshot-calm.png) |
 
@@ -18,10 +18,10 @@ Gli hook di [copilot-effort-guard](https://github.com/stefanochieli/copilot-effo
 | Qualche fatica | sfondo giallo | almeno un turno faticoso |
 | Soglia raggiunta | sfondo rosso | **alza il thinking / reasoning** |
 | Il doppio della soglia | sfondo rosso | più thinking non è bastato: **passa a un modello più potente** |
-| Molti turni puliti (default 8) | testo blu con ✓ | il task sembra facile: **scendi a un modello più leggero** o riduci il reasoning per risparmiare token |
+| Molti turni con codice modificato e test verdi (default 8) | testo blu con ✓ | il task sembra facile: **scendi a un modello più leggero** o riduci il reasoning per risparmiare token |
 | `effort -` | grigio | nessun dato per la cartella aperta |
 
-**Nel pannello laterale** (icona *Effort Guard* nell'Activity Bar, o clic sulla voce di stato): barra grande colorata, avanzamento verso la serie di turni puliti, cronologia degli ultimi turni (verde pulito, rosso faticoso), suggerimento con un'etichetta sull'azione (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), sessioni recenti e ultima attività.
+**Nel pannello laterale** (icona *Effort Guard* nell'Activity Bar, o clic sulla voce di stato): barra grande colorata, avanzamento verso la serie di turni di codice con test verdi, cronologia degli ultimi turni (verde pulito, rosso faticoso), suggerimento con un'etichetta sull'azione (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), sessioni recenti e ultima attività.
 
 **Corsie affiancate**: la agent window di VS Code (sessioni Copilot del pannello Chat, `copilot@vscode`) ha la corsia *Agent*, la chat classica (`vscode-chat`) la corsia *Chat*, la Copilot CLI la corsia *CLI* e l'app GitHub Copilot la corsia *App*. Se nella cartella ne lavorano più di una, il pannello mostra un riquadro per ciascuna, come *Agent* e *CLI*, ognuno con la sua serie, lo stato del turno e quando è arrivato l'ultimo hook. Barra, colore e consiglio seguono la corsia che ha più bisogno di attenzione (a pari livello, la più recente), e il consiglio dice a quale si riferisce. *Reset* azzera entrambe. Se il riquadro *Chat* non si aggiorna mentre la chat lavora, gli hook della chat non stanno arrivando: controlla con `node ~/.copilot/effort-guard/effort-guard.mjs doctor` (colonna `src=`).
 
@@ -92,7 +92,7 @@ Se `code` non è nel PATH (Windows), usa `%LOCALAPPDATA%\Programs\Microsoft VS C
 | `effortGuard.threshold` | 3 | Soglia di riserva: di norma si usa quella registrata dagli hook (`EFFORT_GUARD_THRESHOLD`) |
 | `effortGuard.notify` | true | Mostra le notifiche |
 
-La soglia dei turni puliti si cambia con la variabile d'ambiente `EFFORT_GUARD_CALM` (default 8), letta dagli hook.
+La soglia dei turni con codice modificato e test verdi si cambia con la variabile d'ambiente `EFFORT_GUARD_CALM` (default 8), letta dagli hook.
 
 ## Se qualcosa non va
 

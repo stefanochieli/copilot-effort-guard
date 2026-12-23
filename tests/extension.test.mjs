@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -533,4 +533,35 @@ test('C 9/12: a pause inside a turn is named in the panel with its lane, agent a
   assert.match(html, /<li><b>pause 2h08m<\/b> \u00b7 CLI \u00b7 cli-context-updater \u00b7 d6da09e9 <span class="muted">turn ended \d\d\/12 \d\d:\d\d<\/span><\/li>/)
   assert.match(html, /it is not the agent's work/)
   assert.doesNotMatch(lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: log.slice(0, 1) })), /Pauses inside turns/)
+})
+
+test('by agent: turns, struggle rate, quality and causes, only for rows with an agent', () => {
+  const log = [
+    { ts: '2026-12-01T10:00:00Z', struggled: false },
+    { ts: '2026-12-01T10:01:00Z', struggled: true, reason: 'tool_error', agent: 'implementer', tests: 'green' },
+    { ts: '2026-12-01T10:02:00Z', struggled: false, agent: 'implementer' },
+    { ts: '2026-12-01T10:03:00Z', struggled: false, agent: 'validator' },
+  ]
+  assert.deepEqual(lib.byAgent(log).map(a => [a.agent, a.turns, a.rate, a.quality.score, a.reasons.map(r => r.reason)]), [['implementer', 2, 50, 100, ['tool_error']], ['validator', 1, 0, null, []]])
+  const view = lib.computeView({ streak: 0, turn: {}, log })
+  assert.match(lib.renderHtml(view), /By agent[\s\S]*implementer/)
+  assert.doesNotMatch(lib.renderHtml(lib.computeView({ streak: 0, turn: {}, log: [log[0]] })), /By agent/)
+})
+
+test('by agent reads the queue worktrees of the folder too', () => {
+  const found = { dir: '/s/main', state: { cwd: '/p/app', log: [{ ts: '2026-12-01T10:00:00Z', struggled: false }] } }
+  const queue = { dir: '/s/q', state: { cwd: '/p/app-agent', log: [{ ts: '2026-12-01T11:00:00Z', struggled: false, agent: 'implementer' }] } }
+  const view = lib.withQueueAgents(lib.computeView(found.state), found, [found, queue], [{ folder: '/p/app-agent', name: 'app-agent' }])
+  assert.deepEqual(view.agents.map(a => a.agent), ['implementer'])
+  assert.match(lib.renderHtml(view), /queue worktrees/)
+})
+
+test('payload capture expires after 24 hours and the panel says when', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-home-'))
+  lib.setCapture(home, true)
+  const until = lib.captureExpiry(home)
+  assert.ok(Math.abs(until - Date.now() - 24 * 3600000) < 60000)
+  assert.match(lib.renderHtml({ ...lib.computeView({ streak: 0, turn: {}, log: [] }), capture: true, captureUntil: until }), /until \d\d\/\d\d \d\d:\d\d, then it switches itself off/)
+  assert.equal(lib.captureOn(home, until + 1), false)
+  assert.equal(existsSync(lib.captureFlag(home)), false)
 })

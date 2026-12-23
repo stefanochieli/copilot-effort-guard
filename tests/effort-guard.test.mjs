@@ -228,10 +228,14 @@ test('doctor report lists the sessions seen in the log, old log lines still pars
   assert.match(text, /\?\s+-\s+old\s+1/)
 })
 
-test('a run of clean turns raises one calm notice, a struggling turn resets it', () => {
+const codeEdit = { toolName: 'edit', toolArgs: { path: 'src/A.java' }, toolResult: { resultType: 'success' } }
+const greenTest = { toolName: 'bash', toolArgs: { command: 'npm test' }, toolResult: { resultType: 'success', textResultForLlm: '5 passing' } }
+
+test('a run of green code turns raises one calm notice, a struggling turn resets it', () => {
   let state = emptyState()
   const notices = []
   for (let i = 0; i < 6; i++) {
+    state = onTool(onTool(state, codeEdit), greenTest)
     const r = run('prompt', {}, state, 3, new Date(), 3)
     state = r.state
     if (r.notice) notices.push(r.notice)
@@ -474,7 +478,7 @@ test('per-project thresholds come from .effort-guard.json in the folder or a par
   assert.deepEqual(projectConfig(root), {})
 })
 
-import { isEditTool, editedFiles } from '../src/quality.mjs'
+import { isEditTool, editedFiles, isTestFile, isCodeFile, qualityOf } from '../src/quality.mjs'
 
 test('apply_patch string args: edited files come from the patch headers', () => {
   const patch = '*** Begin Patch\n*** Update File: src/A.js\n@@\n-a\n+b\n*** Add File: src/New.js\n+x\n*** End Patch'
@@ -1059,7 +1063,8 @@ test('B: queue bookkeeping files are not re-edits; a code file edited again afte
   s = tool(s, edit('.github/pending-tasks/task-1.md'))
   s = prompt(s, 'next0001', 'go')
   const [impl, log] = s.log.slice(-2)
-  assert.equal(impl.reedits, 1, 'only the test file fixed after the red run')
+  assert.equal(impl.reedits, undefined, 'the test file fixed after the red run ended green: not rework')
+  assert.equal(impl.rework, undefined)
   assert.equal(impl.tests, 'green', 'D: last result of the turn, read from the text')
   assert.equal(impl.struggled, false, 'D: red then green is not struggling')
   assert.equal(log.reedits, undefined, 'the task file again is bookkeeping')
@@ -1577,4 +1582,89 @@ test('human gate: no source file of the hooks switches model or effort by itself
     const code = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8')
     assert.doesNotMatch(code, /--model\b|--effort\b|setModel|switchModel|set_model|reasoning_effort\s*[:=]/, f)
   }
+})
+
+// --- 2026-12-23: calm run, red-then-green on test files, capture expiry ----------------------
+
+const step = (state, ...payloads) => {
+  let s = state
+  for (const p of payloads) s = run('tool', p, s, 3).state
+  return run('prompt', {}, s, 3, new Date(), 3)
+}
+const editOf = path => ({ toolName: 'edit', toolArgs: { path }, toolResult: { resultType: 'success' } })
+const mvn = verdict => ({ toolName: 'bash', toolArgs: { command: 'mvn test' }, toolResult: { resultType: 'success', textResultForLlm: verdict === 'green' ? '[INFO] BUILD SUCCESS' : '[INFO] BUILD FAILURE' } })
+
+test('calm: only turns with code changed and tests green count; other clean turns leave it where it is', () => {
+  let r = step({ ...emptyState(), started: true }, editOf('src/main/java/A.java'), mvn('green'))
+  assert.equal(r.state.calm, 1)
+  // A planner (reads, writes a plan), a validator (only runs tests), an edit with no tests.
+  for (const turn of [[editOf('plans/current-plan.md')], [mvn('green')], [editOf('src/main/java/A.java')], []]) {
+    r = step(r.state, ...turn)
+    assert.equal(r.state.calm, 1)
+    assert.equal(r.notice, null)
+  }
+  r = step(r.state, editOf('web/src/app/a.component.html'), mvn('green'))
+  r = step(r.state, editOf('src/main/java/A.java'), mvn('green'))
+  assert.equal(r.state.calm, 3)
+  assert.match(r.notice, /3 turns with code changes and green tests/)
+  r = step(r.state)
+  assert.equal(r.notice, null, 'the count stays at the threshold: the notice is not repeated')
+  r = step(r.state, mvn('red'))
+  assert.equal(r.state.calm, 0)
+})
+
+test('calm: a count made by the older rule starts again from zero', () => {
+  const old = { ...emptyState(), started: true, calm: 15, log: [{ struggled: false }] }
+  assert.equal(step(old).state.calm, 0)
+})
+
+test('isTestFile and isCodeFile', () => {
+  for (const p of ['src/test/java/a/FooTest.java', 'src/test/resources/data.sql', 'app/foo.spec.ts', 'x.test.js', 'tests/a.mjs', 'pkg/__tests__/a.js', 'test_api.py', 'a/b_test.go', 'FooIT.java', 'e2e/login.ts']) assert.equal(isTestFile(p), true, p)
+  for (const p of ['src/main/java/a/Foo.java', 'src/main/java/a/test/Helper.java', 'Audit.java', 'latest.ts', 'contest.py', 'docs/testing.md']) assert.equal(isTestFile(p), false, p)
+  assert.equal(isCodeFile('src/A.java'), true)
+  for (const p of ['plan.md', 'package.json', 'pom.xml', 'application.yml']) assert.equal(isCodeFile(p), false, p)
+})
+
+test('red first, then green: test files are neither rework nor re-edits, production files still are', () => {
+  const testFile = 'C:\\repo\\src\\test\\java\\FooTest.java'
+  const start = { ...emptyState(), started: true }
+  let r = step(start, editOf(testFile), mvn('red'), editOf(testFile), mvn('green'))
+  let row = r.state.log.at(-1)
+  assert.deepEqual([row.tests, row.rework, row.reedits, qualityOf(row)], ['green', undefined, undefined, 1])
+  // A stub in production code written before the red run and completed after it still counts.
+  r = step(start, editOf('src/main/java/Foo.java'), editOf(testFile), mvn('red'), editOf('src/main/java/Foo.java'), editOf(testFile), mvn('green'))
+  row = r.state.log.at(-1)
+  assert.deepEqual([row.rework, row.reedits, qualityOf(row)], [true, 1, 0.4])
+  // Ending red keeps the old rule.
+  r = step(start, editOf(testFile), mvn('red'), editOf(testFile), mvn('red'))
+  assert.deepEqual([r.state.log.at(-1).rework, r.state.log.at(-1).reedits], [true, 1])
+  // Across turns of one session: red test written in one turn, completed green in the next.
+  const session = { id: 'impl0001', source: 'cli' }
+  const prompt = s => runHook('prompt', {}, s, 3, new Date(), 8, 'cli', { session, env: {} }).state
+  let s = prompt(start)
+  for (const p of [editOf(testFile), mvn('red')]) s = run('tool', p, s, 3).state
+  s = prompt(s)
+  for (const p of [editOf(testFile), mvn('green')]) s = run('tool', p, s, 3).state
+  s = prompt(s)
+  assert.deepEqual(s.log.slice(-2).map(e => [e.rework, e.reedits]), [[undefined, undefined], [undefined, undefined]])
+})
+
+test('capture: the flag switched on more than 24 hours ago is removed, the variable is not limited', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-capture-'))
+  const env = { ...process.env, COPILOT_HOME: home, EFFORT_GUARD_DIR: join(home, 'st'), EFFORT_GUARD_DEBUG: '' }
+  const flag = join(home, 'st', 'debug-capture')
+  const dump = join(home, 'st', 'payloads.jsonl')
+  const hook = extra => execFileSync('node', ['src/effort-guard.mjs', 'prompt'], { input: JSON.stringify({ sessionId: 's1', prompt: 'go' }), env: { ...env, ...extra }, encoding: 'utf8' })
+  const lines = () => (existsSync(dump) ? readFileSync(dump, 'utf8').trim().split('\n').length : 0)
+  mkdirSync(join(home, 'st'), { recursive: true })
+  writeFileSync(flag, 'on')
+  hook()
+  assert.equal(lines(), 1)
+  const old = new Date(Date.now() - 25 * 3_600_000)
+  utimesSync(flag, old, old)
+  hook()
+  assert.equal(existsSync(flag), false)
+  assert.equal(lines(), 1)
+  hook({ EFFORT_GUARD_DEBUG: '1' })
+  assert.equal(lines(), 2)
 })
