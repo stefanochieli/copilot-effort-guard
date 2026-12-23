@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.0] — 2026-12-23
+
+### Novità
+
+- fairer calm advice and quality, table by agent, payload capture that expires (#126)
+
 ## [0.21.0] — 2026-12-22
 
 ### Novità
