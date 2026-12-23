@@ -6,8 +6,8 @@ Mostra quanto sta faticando il modello di GitHub Copilot, con consigli su cosa f
 
 ## Cosa mostra
 
-- **Status bar**: `🟢 ▰▱▱ 1/3`, una barra a segmenti (turni faticosi di fila su una soglia di 3) con un pallino colorato: ⚪ nessun dato, 🟢 ok, 🔵 molti turni puliti, 🟡 qualche fatica, 🔴 soglia raggiunta. Un clic apre la tool window. Il tooltip riassume i numeri.
-- **Tool window "Effort Guard"** (a destra): barra grande colorata, avanzamento verso la serie di turni puliti, cronologia degli ultimi turni (verde pulito, rosso faticoso), consiglio con etichetta (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), corsie *Chat* e *CLI* affiancate (ognuna con la sua serie e l'ultimo hook ricevuto; la vista principale segue quella che fatica di più), sessioni recenti della cartella, cartella e ultima attività.
+- **Status bar**: `🟢 ▰▱▱ 1/3`, una barra a segmenti (turni faticosi di fila su una soglia di 3) con un pallino colorato: ⚪ nessun dato, 🟢 ok, 🔵 molti turni di codice con test verdi, 🟡 qualche fatica, 🔴 soglia raggiunta. Un clic apre la tool window. Il tooltip riassume i numeri.
+- **Tool window "Effort Guard"** (a destra): barra grande colorata, avanzamento verso la serie di turni di codice con test verdi, cronologia degli ultimi turni (verde pulito, rosso faticoso), consiglio con etichetta (*↑ Raise thinking*, *↑↑ Upgrade model*, *↓ Downgrade*), corsie *Chat* e *CLI* affiancate (ognuna con la sua serie e l'ultimo hook ricevuto; la vista principale segue quella che fatica di più), sessioni recenti della cartella, cartella e ultima attività.
 - **Notifiche** (balloon *Effort Guard*) quando la serie raggiunge la soglia, il doppio della soglia, o quando il task sembra facile.
 - **Per canale**: turni, percentuale faticosi, qualità e cause principali di Agent, Chat, CLI e App.
 - **Sessioni della coda**: quelle dei worktree `<progetto>-agent` o sui branch `agent/queue-*`, con l'etichetta `queue`; contano anche per l'"ultimo hook" della corsia.
@@ -16,7 +16,7 @@ Mostra quanto sta faticando il modello di GitHub Copilot, con consigli su cosa f
 - **Hook**: il plugin li contiene. Li installa dal pulsante *Install hooks* e aggiorna da solo una copia più vecchia all'apertura del progetto (casella *Update the hooks automatically*); una copia più nuova non viene mai toccata.
 - **Reset**: pulsante nella tool window e voce *Tools | Effort Guard: Reset After Changing Model or Thinking*. Da usare dopo aver cambiato modello o thinking: le serie ripartono da zero (la cronologia resta).
 
-Il consiglio in due passi è lo stesso dell'estensione VS Code: a soglia raggiunta *alza il thinking / reasoning*; se i turni faticosi continuano fino al doppio della soglia, *passa a un modello più potente*; dopo molti turni puliti (default 8, `EFFORT_GUARD_CALM`) *scendi a un modello più leggero*.
+Il consiglio in due passi è lo stesso dell'estensione VS Code: a soglia raggiunta *alza il thinking / reasoning*; se i turni faticosi continuano fino al doppio della soglia, *passa a un modello più potente*; dopo molti turni con codice modificato e test verdi (default 8, `EFFORT_GUARD_CALM`) *scendi a un modello più leggero*.
 
 ## Requisiti
 

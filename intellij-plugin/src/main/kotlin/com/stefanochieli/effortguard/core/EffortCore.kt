@@ -135,6 +135,9 @@ data class EffortView(
     val pauses: List<Double> = emptyList(),
     val pausedTurns: List<PausedTurn> = emptyList(),
     val channels: List<ChannelStats> = emptyList(),
+    val agents: List<AgentStats> = emptyList(),
+    /** `agents` counts the queue worktrees of the folder too. */
+    val agentsWithQueue: Boolean = false,
     val queue: List<QueueSession> = emptyList(),
 )
 
@@ -338,7 +341,7 @@ object EffortCore {
     fun adviceMessages(streak: Int, threshold: Int, calm: Int) = Messages(
         warn = "${maxOf(streak, threshold)} struggling turns in a row: raise the thinking / reasoning effort, the task may need more deliberation.",
         escalate = "${maxOf(streak, threshold * 2)} struggling turns in a row, more thinking did not help: switch to a more powerful model.",
-        calm = "$calm clean turns in a row, the task looks easy: downgrade to a lighter model or lower the thinking effort to save tokens.",
+        calm = "$calm turns with code changes and green tests, none struggling: the task looks easy, downgrade to a lighter model or lower the thinking effort to save tokens.",
     )
 
     fun computeView(state: EffortState?, raw: Map<String, Any?>? = null, fallbackThreshold: Int = DEFAULT_THRESHOLD): EffortView {
@@ -389,7 +392,7 @@ object EffortCore {
             kind = kind, session = state.session, sessions = state.sessions,
             cwd = state.cwd, updated = state.updated, resetAt = raw?.get("resetAt") as? String,
             pauses = state.entries.takeLast(24).map { it.pause }, pausedTurns = Insights.pausedTurns(state.entries),
-            channels = Insights.byChannel(state.entries),
+            channels = Insights.byChannel(state.entries), agents = Insights.byAgent(state.entries),
             history = dailyHistory(state.entries), reasons = reasonCounts(state.entries),
             quality = qualitySummary(state.entries), lastVote = state.entries.lastOrNull()?.vote,
             lanes = state.lanes,
@@ -535,13 +538,29 @@ object EffortCore {
 
     fun captureFlag(home: Path): Path = home.resolve("effort-guard").resolve(CAPTURE_FLAG)
 
-    fun captureOn(home: Path): Boolean = Files.exists(captureFlag(home))
+    /** Same limit as the hooks: a flag older than this is removed and the capture is off. */
+    const val CAPTURE_HOURS = 24L
+
+    /** When the running capture stops, or null when it is off. */
+    fun captureExpiry(home: Path, now: Instant = Instant.now()): Instant? {
+        val file = captureFlag(home)
+        return try {
+            val until = Files.getLastModifiedTime(file).toInstant().plusSeconds(CAPTURE_HOURS * 3600)
+            if (now.isBefore(until)) return until
+            Files.deleteIfExists(file)
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun captureOn(home: Path, now: Instant = Instant.now()): Boolean = captureExpiry(home, now) != null
 
     fun setCapture(home: Path, on: Boolean): Boolean {
         val file = captureFlag(home)
         if (on) {
             Files.createDirectories(file.parent)
-            Files.writeString(file, "Payload capture is on: delete this file (or use the plugin button) to stop it.\n")
+            Files.writeString(file, "Payload capture is on: it stops by itself after $CAPTURE_HOURS hours, or delete this file (or use the plugin button).\n")
         } else {
             Files.deleteIfExists(file)
         }

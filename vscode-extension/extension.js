@@ -43,13 +43,15 @@ function refresh() {
   }
   view = lib.withQueueActivity(view, projects, queues)
   view.queue = lib.queueSessions(projects, queues)
+  view = lib.withQueueAgents(view, found, projects, queues)
   // Checking the installed hooks reads files: once a minute is enough.
   if (!hooks || Date.now() - hooksCheckedAt > 60000) {
     hooks = lib.hooksStatus(home, path.join(BUNDLED, 'src'), folders, extensionContext.extension.packageJSON.version)
     hooksCheckedAt = Date.now()
   }
   view.hooks = hooks
-  view.capture = lib.captureOn(home)
+  view.captureUntil = lib.captureExpiry(home)
+  view.capture = view.captureUntil !== null
 
   item.text = view.text
   item.tooltip = view.tooltip
@@ -193,7 +195,7 @@ async function setThresholds() {
   })
   if (threshold === undefined) return
   const calm = await vscode.window.showInputBox({
-    title: 'Effort Guard: clean turns in a row before suggesting a lighter model',
+    title: 'Effort Guard: turns with code changes and green tests before suggesting a lighter model',
     value: String(current.calmThreshold ?? previous?.calmThreshold ?? 8),
     validateInput: v => lib.validateThreshold(v, 2, 1000),
   })
@@ -242,7 +244,7 @@ function toggleCapture() {
     refresh()
     vscode.window.showInformationMessage(
       on
-        ? 'Effort Guard: payload capture is on. Use Copilot in Chat and in the CLI for a few prompts (with a tool each), then press "Copy payload summary". Switch it off afterwards.'
+        ? 'Effort Guard: payload capture is on. Use Copilot in Chat and in the CLI for a few prompts (with a tool each), then press "Copy payload summary". It switches itself off after 24 hours.'
         : 'Effort Guard: payload capture is off.',
     )
   } catch (err) {

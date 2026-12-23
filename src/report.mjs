@@ -179,7 +179,7 @@ export function renderBar(info, { color = false } = {}) {
   if (level === 'warn') {
     line += (info.streak ?? 0) >= threshold * 2 ? '  UPGRADE the model' : '  RAISE the thinking effort'
   } else if (level === 'calm') {
-    line += `  ${info.calm} clean turns: DOWNGRADE to a lighter model or less thinking`
+    line += `  ${info.calm} green code turns: DOWNGRADE to a lighter model or less thinking`
   }
   return line
 }
