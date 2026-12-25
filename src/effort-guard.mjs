@@ -1140,6 +1140,8 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
     // not run) still says whose work it is: the session of its first tool event.
     const sid = session?.id && session.id !== '-' ? session.id : null
     if (sid && !next.turn.session) next = { ...next, turn: { ...next.turn, session: sid } }
+    // errorOccurred accepts no output: the warning waits for an event that does.
+    if (isErrorEvent(payload)) return { state: next, stderr: null, stdout: null }
     // The prompt hook cannot inject context in every host, so the warning that
     // the prompt hook produced is handed over on the first tool event instead.
     if (next.pendingWarning) {
@@ -1163,6 +1165,19 @@ export function run(event, payload, state, threshold, now = new Date(), calmThre
   }
 
   return { state, stderr: null, stdout: null }
+}
+
+function isErrorEvent(payload) {
+  return pick(payload, 'errorContext', 'error_context') !== undefined || pick(payload, 'hook_event_name', 'hookEventName') === 'ErrorOccurred'
+}
+
+// postToolUseFailure reads a command hook's context only with exit code 2, and appends
+// stdout as it is to the failure shown to the agent (GitHub hooks reference, "Exit codes
+// for command hooks"): plain text, no JSON. The classic VS Code Chat instead reads exit
+// code 2 as a blocking error, so it keeps the JSON output.
+export function failureContext(event, payload, source, stdout) {
+  if (event !== 'failure' || source === 'vscode-chat' || isErrorEvent(payload)) return null
+  return stdout?.additionalContext ?? null
 }
 
 // Strips a UTF-8 BOM (PowerShell can add one) before parsing.
@@ -1460,6 +1475,13 @@ function main() {
     if (result.stderr) {
       // stderr is shown to the user; stdout JSON is offered to the agent as context.
       console.error(result.stderr)
+    }
+    const context = failureContext(event, payload, session.source, result.stdout)
+    if (context) {
+      // Nothing else on stdout: all of it reaches the agent.
+      console.log(context)
+      process.exitCode = 2
+      return
     }
     // A progress line (one JSON object on its own line) goes to the agent's timeline and
     // is stripped before the hook output is parsed.

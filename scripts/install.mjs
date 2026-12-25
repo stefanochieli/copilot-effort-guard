@@ -92,7 +92,10 @@ for (const f of SRC_FILES) {
 // The version lets the VS Code extension update an older copy and leave a newer one alone.
 writeFileSync(join(codeDir, 'package.json'), JSON.stringify({ type: 'module', version }) + '\n')
 
-const hook = event => [{ type: 'command', bash: cmd(event), powershell: cmd(event), timeoutSec: 10 }]
+// `pwsh -c` turns any non-zero exit into 1 unless told otherwise, and the failure hook
+// needs its exit code 2 to reach Copilot.
+const powershell = event => (event === 'failure' ? `${cmd(event)}; exit $LASTEXITCODE` : cmd(event))
+const hook = event => [{ type: 'command', bash: cmd(event), powershell: powershell(event), timeoutSec: 10 }]
 const config = {
   version: 1,
   hooks: {
