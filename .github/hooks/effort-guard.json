@@ -21,7 +21,7 @@
       {
         "type": "command",
         "bash": "node src/effort-guard.mjs failure",
-        "powershell": "node src/effort-guard.mjs failure",
+        "powershell": "node src/effort-guard.mjs failure; exit $LASTEXITCODE",
         "timeoutSec": 10
       }
     ],
@@ -29,7 +29,7 @@
       {
         "type": "command",
         "bash": "node src/effort-guard.mjs failure",
-        "powershell": "node src/effort-guard.mjs failure",
+        "powershell": "node src/effort-guard.mjs failure; exit $LASTEXITCODE",
         "timeoutSec": 10
       }
     ],

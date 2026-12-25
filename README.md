@@ -93,15 +93,15 @@ Dopo il merge `develop` → `main`, `develop` e `main` sono già allineate; se i
 
 ### Estensione VS Code: pubblicazione
 
-A ogni release il job `publish-extension` costruisce il `.vsix` e lo allega alla GitHub Release. Se nei secret del repo c'è `VSCE_PAT`, lo pubblica anche sul Visual Studio Marketplace (identificativo `stefanochieli.copilot-effort-guard-status`), da cui VS Code lo aggiorna da solo.
+A ogni release il job `publish-extension` costruisce il `.vsix`, lo allega alla GitHub Release e lo pubblica sul Visual Studio Marketplace (identificativo `stefanochieli.copilot-effort-guard-status`), da cui VS Code lo aggiorna da solo.
 
-Una tantum, a cura del proprietario del repo:
+Una tantum, a cura del proprietario del repo, con [Trusted Publishing](https://learn.microsoft.com/azure/devops/extend/publish/overview#publish-with-oidc-trusted-publishing) (OIDC, nessun token da conservare):
 
-1. Crea il publisher `stefanochieli` su <https://marketplace.visualstudio.com/manage> (serve un account Microsoft; l'ID deve coincidere con `publisher` in `vscode-extension/package.json`).
-2. Crea su <https://dev.azure.com> un Personal Access Token con organizzazione **All accessible organizations** e scope **Marketplace → Manage**.
-3. Salvalo come secret del repo `VSCE_PAT` (Settings → Secrets and variables → Actions).
+1. Apri <https://marketplace.visualstudio.com/manage>, scegli il publisher `stefanochieli` (l'ID deve coincidere con `publisher` in `vscode-extension/package.json`) e la scheda **Trusted Publishing**.
+2. Crea una policy per GitHub Actions: proprietario `stefanochieli`, repository `copilot-effort-guard`, workflow `release.yml`.
+3. Alla release successiva controlla che il job scriva `Published with Trusted Publishing`, poi elimina il secret `VSCE_PAT` e revoca il token.
 
-Alla release successiva l'estensione comparirà sul Marketplace. Senza il secret il job allega solo il `.vsix`.
+Finché la policy manca, il job usa il secret `VSCE_PAT` e segnala un avviso. I PAT globali di Azure DevOps smettono di funzionare il 27 gennaio 2027.
 
 ### Plugin IntelliJ: build e allegato
 
