@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { emptyState, onTool, closeTurn, summary, readTool, resetState, touchSession } from '../src/effort-guard.mjs'
+import { emptyState, onTool, closeTurn, summary, readTool, resetState, touchSession, failureContext } from '../src/effort-guard.mjs'
 
 const failingTest = { toolName: 'bash', toolArgs: { command: 'npm test' }, toolResult: { textResultForLlm: '2 failing' } }
 
@@ -52,7 +52,7 @@ test('a postToolUse result with resultType "failure" counts as a tool error', ()
 })
 
 import { normaliseEvent, run, warningOutput } from '../src/effort-guard.mjs'
-import { execFileSync, execFile } from 'node:child_process'
+import { execFileSync, execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1667,4 +1667,37 @@ test('capture: the flag switched on more than 24 hours ago is removed, the varia
   assert.equal(lines(), 1)
   hook({ EFFORT_GUARD_DEBUG: '1' })
   assert.equal(lines(), 2)
+})
+
+test('after a failed tool the advice reaches Copilot: plain text and exit code 2', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eg-exit2-'))
+  const env = { ...process.env, EFFORT_GUARD_DIR: dir, EFFORT_GUARD_THRESHOLD: '1', COPILOT_AGENT_PROMPT: '', GITHUB_COPILOT_API_TOKEN: '', COPILOT_WORKSPACE_PATH: '', COPILOT_WORKSPACE_NAME: '' }
+  for (const k of ['VSCODE_CRASH_REPORTER_PROCESS_TYPE', 'ELECTRON_RUN_AS_NODE']) delete env[k]
+  const call = (event, payload) => spawnSync('node', ['src/effort-guard.mjs', event], { input: JSON.stringify({ sessionId: 's1', ...payload }), env, encoding: 'utf8' })
+  const failure = { toolName: 'bash', toolArgs: { command: 'node build.js' }, error: 'boom' }
+  call('prompt', { timestamp: 1 })
+  assert.equal(call('failure', failure).status, 0, 'nothing to say yet')
+  call('prompt', { timestamp: 2 })
+  // errorOccurred takes no output: the warning is still there for the next event.
+  const ignored = call('failure', { errorContext: 'tool_execution', error: { message: 'boom' } })
+  assert.deepEqual([ignored.status, ignored.stdout], [0, ''])
+  const delivered = call('failure', failure)
+  assert.equal(delivered.status, 2)
+  assert.match(delivered.stdout, /^effort-guard: 1 turn in a row .*Step back/)
+  assert.match(delivered.stderr, /Raise the thinking/)
+})
+
+test('the classic VS Code Chat keeps the JSON output: exit code 2 would block it', () => {
+  const stdout = { additionalContext: 'advice' }
+  assert.equal(failureContext('failure', {}, 'vscode-chat', stdout), null)
+  assert.equal(failureContext('tool', {}, 'cli', stdout), null)
+  assert.equal(failureContext('failure', {}, 'cli', stdout), 'advice')
+})
+
+test('installer: PowerShell keeps the exit code of the failure hook', () => {
+  const home = mkdtempSync(join(tmpdir(), 'eg-ps-'))
+  execFileSync('node', ['scripts/install.mjs', '--user'], { env: { ...process.env, COPILOT_HOME: home }, encoding: 'utf8' })
+  const { hooks } = JSON.parse(readFileSync(join(home, 'hooks', 'effort-guard.json'), 'utf8'))
+  assert.match(hooks.postToolUseFailure[0].powershell, /failure; exit \$LASTEXITCODE$/)
+  assert.doesNotMatch(hooks.postToolUse[0].powershell, /LASTEXITCODE/)
 })

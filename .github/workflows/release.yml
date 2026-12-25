@@ -80,14 +80,17 @@ jobs:
           gh release upload "$TAG" effort-guard-cloud-hooks.json --clobber
 
   # Runs only when a release was just tagged: builds the VS Code extension,
-  # attaches the .vsix to the GitHub Release and, if the secret VSCE_PAT is set,
-  # publishes it to the Visual Studio Marketplace.
+  # attaches the .vsix to the GitHub Release and publishes it to the Visual Studio
+  # Marketplace: with Trusted Publishing (OIDC, no secret) when the publisher has a policy
+  # for this workflow, otherwise with the secret VSCE_PAT. Azure DevOps global PATs stop
+  # working on 2027-01-27: after the first OIDC release the secret can be deleted.
   publish-extension:
     needs: release
     if: ${{ needs.release.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # Trusted Publishing to the Marketplace
     env:
       TAG: ${{ needs.release.outputs.tag_name }}
       HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}
@@ -100,17 +103,26 @@ jobs:
           node-version: 22
       - name: Package the extension
         working-directory: vscode-extension
-        run: npx --yes @vscode/vsce package --no-dependencies -o "$GITHUB_WORKSPACE/copilot-effort-guard-status.vsix"
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies -o "$GITHUB_WORKSPACE/copilot-effort-guard-status.vsix"
       - name: Attach the .vsix to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" copilot-effort-guard-status.vsix --clobber
       - name: Publish to the Marketplace
-        if: ${{ env.HAS_VSCE_PAT == 'true' }}
         working-directory: vscode-extension
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx --yes @vscode/vsce publish --no-dependencies --packagePath "$GITHUB_WORKSPACE/copilot-effort-guard-status.vsix"
+        run: |
+          vsix="$GITHUB_WORKSPACE/copilot-effort-guard-status.vsix"
+          if npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "$vsix"; then
+            echo "Published with Trusted Publishing."
+          elif [ "$HAS_VSCE_PAT" = "true" ]; then
+            echo "::warning::Trusted Publishing failed, using VSCE_PAT: it stops working on 2027-01-27. Check the policy on the Marketplace publisher."
+            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$vsix"
+          else
+            echo "::error::Not published: no Trusted Publishing policy for this workflow and no VSCE_PAT."
+            exit 1
+          fi
 
   # Runs only when a release was just tagged: builds the IntelliJ plugin, attaches
   # the zip to the GitHub Release (install it with Settings | Plugins | Install Plugin from Disk)

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.1] — 2026-12-25
+
+### Correzioni
+
+- deliver the advice after a failed tool and publish with Trusted Publishing (#128)
+
 ## [0.22.0] — 2026-12-23
 
 ### Novità

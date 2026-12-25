@@ -44,7 +44,7 @@ jobs:
           node-version: 22
       - name: Package the extension
         working-directory: vscode-extension
-        run: npx --yes @vscode/vsce package --no-dependencies -o "$RUNNER_TEMP/copilot-effort-guard-status.vsix"
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies -o "$RUNNER_TEMP/copilot-effort-guard-status.vsix"
       - name: The bundled hooks are in the package
         run: unzip -l "$RUNNER_TEMP/copilot-effort-guard-status.vsix" | grep -q 'extension/hooks/src/effort-guard.mjs'
 
